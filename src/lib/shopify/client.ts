@@ -1,11 +1,9 @@
+
 /**
- * Shopify Admin GraphQL API Client (Server-Side Only)
+ * Shopify Admin GraphQL API Client
+ * SERVER-SIDE ONLY.
  *
- * IMPORTANT: Never import this file in Client Components ('use client').
- * All Shopify API calls must execute exclusively inside Next.js API Routes
- * or Server Components using environment variables.
- *
- * Read-Only Scopes: read_products, read_orders, read_customers, read_inventory, read_locations
+ * Never import this file into a Client Component.
  */
 
 import {
@@ -26,9 +24,13 @@ export class ShopifyRateLimiter {
   async throttle(): Promise<void> {
     const now = Date.now();
     const elapsed = now - this.lastRequestTime;
+
     if (elapsed < this.minIntervalMs) {
-      await new Promise((resolve) => setTimeout(resolve, this.minIntervalMs - elapsed));
+      await new Promise((resolve) =>
+        setTimeout(resolve, this.minIntervalMs - elapsed)
+      );
     }
+
     this.lastRequestTime = Date.now();
   }
 }
@@ -38,7 +40,35 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-// Server-side in-memory sync state & TTL cache
+interface TokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GraphqlResponse<T> {
+  data?: T;
+  errors?: Array<{ message?: string }>;
+  extensions?: {
+    cost?: {
+      throttleStatus?: {
+        currentlyAvailable?: number;
+      };
+    };
+  };
+}
+
+const tokenCache = new Map<
+  string,
+  { accessToken: string; expiresAt: number }
+>();
+
+const pendingTokenRequests = new Map<string, Promise<string>>();
+
+const responseCache = new Map<string, CacheEntry<unknown>>();
+
 const syncState: {
   lastSyncAt: string | null;
   lastError: string | null;
@@ -46,14 +76,107 @@ const syncState: {
 } = {
   lastSyncAt: null,
   lastError: null,
-  status: (process.env.DATA_SOURCE || 'mock') === 'shopify' ? 'idle' : 'demo',
+  status: (process.env.DATA_SOURCE || 'mock') === 'shopify'
+    ? 'idle'
+    : 'demo',
 };
 
-const responseCache = new Map<string, CacheEntry<unknown>>();
+/**
+ * Gets an access token using Shopify Client Credentials.
+ * Automatically caches and renews tokens before expiry.
+ */
+async function getAdminAccessToken(
+  config: ShopifyConfig
+): Promise<string> {
+  // Prefer Client Credentials over the legacy static token.
+  if (!config.clientId || !config.clientSecret) {
+    if (config.accessToken) {
+      return config.accessToken;
+    }
+
+    throw new Error('Shopify authentication credentials are missing');
+  }
+
+  const cacheKey = `${config.storeDomain}:${config.clientId}`;
+
+  const cached = tokenCache.get(cacheKey);
+
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.accessToken;
+  }
+
+  const pending = pendingTokenRequests.get(cacheKey);
+
+  if (pending) {
+    return pending;
+  }
+
+  const request = (async (): Promise<string> => {
+    const body = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
+    });
+
+    const response = await fetch(
+      `https://${config.storeDomain}/admin/oauth/access_token`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      }
+    );
+
+    const result = (await response.json()) as TokenResponse;
+
+    if (!response.ok || !result.access_token) {
+      throw new Error(
+        result.error_description ||
+        result.error ||
+        `Shopify token request failed: HTTP ${response.status}`
+      );
+    }
+
+    const expiresIn = result.expires_in ?? 86399;
+
+    // Renew 2 minutes before Shopify's token expiry.
+    const expiresAt =
+      Date.now() + Math.max(1, expiresIn - 120) * 1000;
+
+    tokenCache.set(cacheKey, {
+      accessToken: result.access_token,
+      expiresAt,
+    });
+
+    return result.access_token;
+  })();
+
+  pendingTokenRequests.set(cacheKey, request);
+
+  try {
+    return await request;
+  } finally {
+    if (pendingTokenRequests.get(cacheKey) === request) {
+      pendingTokenRequests.delete(cacheKey);
+    }
+  }
+}
+
+function invalidateToken(config: ShopifyConfig): void {
+  tokenCache.delete(`${config.storeDomain}:${config.clientId}`);
+}
 
 export function getSyncStatus(): SyncStatus {
   const config = getShopifyConfig();
-  const mode = (process.env.DATA_SOURCE || 'mock') === 'shopify' ? 'shopify' : 'mock';
+  const mode =
+    (process.env.DATA_SOURCE || 'mock') === 'shopify'
+      ? 'shopify'
+      : 'mock';
+
   return {
     mode,
     status: mode === 'mock' ? 'demo' : syncState.status,
@@ -79,7 +202,13 @@ export class ShopifyAdminClient {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.config.storeDomain && this.config.accessToken);
+    return Boolean(
+      this.config.storeDomain &&
+      (
+        (this.config.clientId && this.config.clientSecret) ||
+        this.config.accessToken
+      )
+    );
   }
 
   getApiVersion(): string {
@@ -89,74 +218,140 @@ export class ShopifyAdminClient {
   async graphql<T>(
     query: string,
     variables?: Record<string, unknown>,
-    options?: { cacheKey?: string; cacheTtlSeconds?: number }
+    options?: {
+      cacheKey?: string;
+      cacheTtlSeconds?: number;
+    }
   ): Promise<T> {
     if (!this.isConfigured()) {
-      throw new Error('Shopify Admin API credentials are not configured. Running in Demo/Mock mode.');
+      throw new Error(
+        'Shopify credentials are missing. Running in Mock mode.'
+      );
     }
 
-    if (options?.cacheKey) {
-      const cached = responseCache.get(options.cacheKey);
+    const cacheKey = options?.cacheKey
+      ? `${this.config.storeDomain}:${options.cacheKey}`
+      : undefined;
+
+    if (cacheKey) {
+      const cached = responseCache.get(cacheKey);
+
       if (cached && cached.expiresAt > Date.now()) {
         return cached.data as T;
       }
     }
 
-    await this.rateLimiter.throttle();
-    syncState.status = 'syncing';
+    const endpoint =
+      `https://${this.config.storeDomain}` +
+      `/admin/api/${this.config.apiVersion}/graphql.json`;
 
-    const endpoint = `https://${this.config.storeDomain}/admin/api/${this.config.apiVersion}/graphql.json`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': this.config.accessToken,
-      },
-      body: JSON.stringify({ query, variables }),
-      cache: 'no-store',
-    });
+    let result: GraphqlResponse<T> | null = null;
 
-    if (response.status === 429) {
-      const retryAfter = Number(response.headers.get('Retry-After') || '2');
-      await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
-      return this.graphql<T>(query, variables, options);
-    }
+    try {
+      // Allow up to 3 attempts for throttling or an expired token.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await this.rateLimiter.throttle();
 
-    if (!response.ok) {
-      const msg = `Shopify API error: ${response.status} ${response.statusText}`;
+        const accessToken = await getAdminAccessToken(this.config);
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Shopify-Access-Token': accessToken,
+          },
+          body: JSON.stringify({ query, variables }),
+          cache: 'no-store',
+          signal: AbortSignal.timeout(30000),
+        });
+
+        if (
+          response.status === 401 &&
+          attempt === 0 &&
+          this.config.clientId &&
+          this.config.clientSecret
+        ) {
+          invalidateToken(this.config);
+          continue;
+        }
+
+        if (response.status === 429 && attempt < 2) {
+          const retryAfter = Math.min(
+            10,
+            Math.max(
+              1,
+              Number(response.headers.get('Retry-After') || '2')
+            )
+          );
+
+          await new Promise((resolve) =>
+            setTimeout(resolve, retryAfter * 1000)
+          );
+
+          continue;
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            `Shopify API request failed: HTTP ${response.status}`
+          );
+        }
+
+        result = (await response.json()) as GraphqlResponse<T>;
+        break;
+      }
+
+      if (!result) {
+        throw new Error('Shopify API request failed after retries');
+      }
+
+      if (result.errors?.length) {
+        throw new Error(
+          result.errors
+            .map((error) => error.message || 'Unknown GraphQL error')
+            .join('; ')
+        );
+      }
+
+      if (result.data === undefined) {
+        throw new Error('Shopify returned no GraphQL data');
+      }
+
+      const available =
+        result.extensions?.cost?.throttleStatus?.currentlyAvailable;
+
+      if (available !== undefined && available < 100) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+
+      syncState.status = 'synced';
+      syncState.lastSyncAt = new Date().toISOString();
+      syncState.lastError = null;
+
+      if (cacheKey) {
+        const ttlMs =
+          (options?.cacheTtlSeconds ??
+            SHOPIFY_CACHE_TTL_SECONDS) * 1000;
+
+        responseCache.set(cacheKey, {
+          data: result.data,
+          expiresAt: Date.now() + ttlMs,
+        });
+      }
+
+      return result.data;
+    } catch (error) {
       syncState.status = 'error';
-      syncState.lastError = msg;
-      throw new Error(msg);
+      syncState.lastError =
+        error instanceof Error ? error.message : 'Unknown Shopify error';
+
+      throw error;
     }
-
-    const json = await response.json();
-    if (json.errors?.length) {
-      const msg = `Shopify GraphQL error: ${json.errors[0].message}`;
-      syncState.status = 'error';
-      syncState.lastError = msg;
-      throw new Error(msg);
-    }
-
-    // Respect GraphQL query cost throttle if close to bucket limit
-    const throttleStatus = json.extensions?.cost?.throttleStatus;
-    if (throttleStatus && throttleStatus.currentlyAvailable < 100) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
-    syncState.status = 'synced';
-    syncState.lastSyncAt = new Date().toISOString();
-    syncState.lastError = null;
-
-    if (options?.cacheKey) {
-      const ttlMs = (options.cacheTtlSeconds ?? SHOPIFY_CACHE_TTL_SECONDS) * 1000;
-      responseCache.set(options.cacheKey, { data: json.data, expiresAt: Date.now() + ttlMs });
-    }
-
-    return json.data as T;
   }
 
   /**
-   * Cursor-based pagination helper for large catalogs/orders (up to 250 nodes per page).
+   * Cursor-based pagination.
+   * Shopify GraphQL connections support up to 250 nodes per page.
    */
   async paginateGraphql<TNode>(
     query: string,
@@ -170,15 +365,25 @@ export class ShopifyAdminClient {
     let cursor: string | null = null;
 
     for (let page = 0; page < maxPages; page++) {
-      const data = await this.graphql<Record<string, unknown>>(query, {
-        first: 250,
-        after: cursor,
-      });
+      const data = await this.graphql<Record<string, unknown>>(
+        query,
+        {
+          first: 250,
+          after: cursor,
+        }
+      );
+
       const connection = extractConnection(data);
+
       allNodes.push(...connection.nodes);
-      if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) {
+
+      if (
+        !connection.pageInfo.hasNextPage ||
+        !connection.pageInfo.endCursor
+      ) {
         break;
       }
+
       cursor = connection.pageInfo.endCursor;
     }
 
