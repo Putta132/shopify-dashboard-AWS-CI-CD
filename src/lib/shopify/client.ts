@@ -359,7 +359,12 @@ export class ShopifyAdminClient {
       nodes: TNode[];
       pageInfo: PageInfo;
     },
-    maxPages = 20
+    maxPages = 20,
+    variables?: Record<string, unknown>,
+    options?: {
+      cacheKeyPrefix?: string;
+      cacheTtlSeconds?: number;
+    }
   ): Promise<TNode[]> {
     const allNodes: TNode[] = [];
     let cursor: string | null = null;
@@ -368,9 +373,16 @@ export class ShopifyAdminClient {
       const data = await this.graphql<Record<string, unknown>>(
         query,
         {
+          ...variables,
           first: 250,
           after: cursor,
-        }
+        },
+        options?.cacheKeyPrefix
+          ? {
+              cacheKey: `${options.cacheKeyPrefix}:p${page}:${cursor || 'start'}`,
+              cacheTtlSeconds: options.cacheTtlSeconds,
+            }
+          : undefined
       );
 
       const connection = extractConnection(data);

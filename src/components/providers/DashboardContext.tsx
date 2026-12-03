@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 
 interface DashboardContextValue {
   dateRange: string;
@@ -21,6 +21,22 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
+  const [isMockData, setIsMockData] = useState<boolean>(true);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (active && json?.dataSource) {
+          setIsMockData(json.dataSource !== 'shopify');
+        }
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <DashboardContext.Provider
@@ -33,7 +49,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setCustomTo,
         lowStockThreshold,
         setLowStockThreshold,
-        isMockData: true,
+        isMockData,
       }}
     >
       {children}

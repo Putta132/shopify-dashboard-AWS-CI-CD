@@ -1,7 +1,16 @@
+'use client';
+
 import React from 'react';
 import { Sparkles } from 'lucide-react';
+import { useDashboardContext } from '@/components/providers/DashboardContext';
 
 export function DemoBanner() {
+  const { isMockData } = useDashboardContext();
+
+  if (!isMockData) {
+    return null;
+  }
+
   return (
     <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5 sm:px-4 sm:py-2 text-[11px] sm:text-xs">
       <div className="flex items-center gap-2 text-amber-300 min-w-0">

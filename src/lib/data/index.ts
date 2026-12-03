@@ -1,16 +1,16 @@
 import { DataProvider } from './provider';
 import { mockProvider } from './mock-provider';
+import { shopifyProvider } from './shopify-provider';
 
 /**
  * Factory that returns the active DataProvider.
- * Uses MockDataProvider by default until SHOPIFY_STORE_DOMAIN and
- * SHOPIFY_ADMIN_ACCESS_TOKEN are configured and DATA_SOURCE=shopify is set.
+ * Uses MockDataProvider when DATA_SOURCE=mock (default).
+ * Uses ShopifyDataProvider when DATA_SOURCE=shopify (never silently falls back to mock).
  */
 export function getDataProvider(): DataProvider {
   const dataSource = process.env.DATA_SOURCE || 'mock';
-  if (dataSource === 'shopify' && process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_ACCESS_TOKEN) {
-    // Future: return shopifyProvider once store authorization is granted
-    return mockProvider;
+  if (dataSource === 'shopify') {
+    return shopifyProvider;
   }
   return mockProvider;
 }

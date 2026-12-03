@@ -201,7 +201,8 @@ export default function SettingsPage() {
 {`DATA_SOURCE=shopify
 DASHBOARD_AUTH_ENABLED=true
 SHOPIFY_STORE_DOMAIN=ryders-arena.myshopify.com
-SHOPIFY_ADMIN_ACCESS_TOKEN=shpat_***
+SHOPIFY_CLIENT_ID=your_client_id
+SHOPIFY_CLIENT_SECRET=shpss_***
 SHOPIFY_API_VERSION=${DEFAULT_SHOPIFY_API_VERSION}`}
             </pre>
           </div>

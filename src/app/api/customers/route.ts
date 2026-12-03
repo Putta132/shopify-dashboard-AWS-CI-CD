@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDataProvider } from '@/lib/data';
 import { getDateRange } from '@/lib/utils/dates';
+import { requireApiSession } from '@/lib/auth/session';
 
 export async function GET(req: NextRequest) {
+  const unauthorized = await requireApiSession(req.cookies);
+  if (unauthorized) return unauthorized;
   try {
     const sp = req.nextUrl.searchParams;
     const range = sp.get('range') || '30d';

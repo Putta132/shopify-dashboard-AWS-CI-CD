@@ -12,7 +12,6 @@ export const REQUIRED_SHOPIFY_READ_SCOPES = [
   'read_customers',
   'read_inventory',
   'read_locations',
-  'read_reports',
 ] as const;
 
 export const SHOPIFY_CACHE_TTL_SECONDS = 300;

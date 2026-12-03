@@ -16,6 +16,7 @@ import {
   ChevronRight,
   ShieldCheck,
 } from 'lucide-react';
+import { useDashboardContext } from '@/components/providers/DashboardContext';
 
 export const NAV_ITEMS = [
   { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
@@ -35,6 +36,7 @@ interface SidebarProps {
 
 export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
   const pathname = usePathname();
+  const { isMockData } = useDashboardContext();
 
   return (
     <aside
@@ -99,11 +101,15 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
         {!collapsed ? (
           <div className="rounded-lg bg-[#161616] border border-[#2a2a2a] p-3">
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-              <span className="text-[11px] font-semibold text-amber-300">Demo Mode Active</span>
+              <span className={`h-2 w-2 rounded-full ${isMockData ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
+              <span className={`text-[11px] font-semibold ${isMockData ? 'text-amber-300' : 'text-emerald-300'}`}>
+                {isMockData ? 'Demo Mode Active' : 'Live Shopify Connected'}
+              </span>
             </div>
             <p className="mt-1 text-[10px] text-gray-500 leading-relaxed">
-              Simulated Indian motorcycle catalog &amp; Shopify data.
+              {isMockData
+                ? 'Simulated Indian motorcycle catalog & Shopify data.'
+                : 'Synced via Shopify Admin GraphQL API.'}
             </p>
             <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-400">
               <ShieldCheck className="w-3 h-3" />
@@ -111,8 +117,8 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
             </div>
           </div>
         ) : (
-          <div className="flex justify-center" title="Demo Mode Active">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse" />
+          <div className="flex justify-center" title={isMockData ? 'Demo Mode Active' : 'Live Shopify Connected'}>
+            <span className={`h-2.5 w-2.5 rounded-full ${isMockData ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
           </div>
         )}
       </div>

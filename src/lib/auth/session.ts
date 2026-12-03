@@ -67,3 +67,22 @@ export async function verifySessionToken(token: string | undefined): Promise<{ e
 }
 
 export { SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
+
+/**
+ * Route-level authorization check for server-side API endpoints.
+ * Returns null if authorized (or if auth is disabled in demo mode),
+ * or a 401 JSON response if unauthorized.
+ */
+export async function requireApiSession(
+  cookies: { get: (name: string) => { value: string } | undefined }
+): Promise<Response | null> {
+  if (!isAuthEnabled()) {
+    return null;
+  }
+  const token = cookies.get(SESSION_COOKIE_NAME)?.value;
+  const session = await verifySessionToken(token);
+  if (!session) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  return null;
+}
