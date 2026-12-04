@@ -39,6 +39,7 @@ yarn-error.log*
 
 # netlify
 .netlify
+deno.lock
 
 # typescript
 *.tsbuildinfo
@@ -48,6 +49,7 @@ next-env.d.ts
 
 # netlify
 .netlify
+deno.lock
 .env*
 
 # Local Netlify folder
