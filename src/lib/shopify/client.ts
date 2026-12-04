@@ -53,8 +53,12 @@ interface GraphqlResponse<T> {
   errors?: Array<{ message?: string }>;
   extensions?: {
     cost?: {
+      requestedQueryCost?: number;
+      actualQueryCost?: number;
       throttleStatus?: {
+        maximumAvailable?: number;
         currentlyAvailable?: number;
+        restoreRate?: number;
       };
     };
   };
@@ -69,7 +73,8 @@ const pendingTokenRequests = new Map<string, Promise<string>>();
 
 const responseCache = new Map<string, CacheEntry<unknown>>();
 const pendingGraphqlRequests = new Map<string, Promise<unknown>>();
-const sharedRateLimiter = new ShopifyRateLimiter(2);
+// GraphQL uses a 1000-pt leaky bucket (50 pts/sec restore); 80ms spacing avoids artificial 500ms REST stalls
+const sharedRateLimiter = new ShopifyRateLimiter(12);
 
 const syncState: {
   lastSyncAt: string | null;
@@ -338,9 +343,20 @@ export class ShopifyAdminClient {
 
         const available =
           result.extensions?.cost?.throttleStatus?.currentlyAvailable;
+        const restoreRate =
+          result.extensions?.cost?.throttleStatus?.restoreRate || 50;
+        const actualCost = result.extensions?.cost?.actualQueryCost;
+        const requestedCost = result.extensions?.cost?.requestedQueryCost;
 
-        if (available !== undefined && available < 350) {
-          const waitMs = Math.min(3000, Math.max(500, (350 - available) * 12));
+        if (options?.cacheKey) {
+          console.info(
+            `[Shopify GraphQL] key=${options.cacheKey} cost=${actualCost ?? '?'}/${requestedCost ?? '?'} avail=${available ?? '?'}`
+          );
+        }
+
+        if (available !== undefined && available < 250) {
+          const needed = 300 - available;
+          const waitMs = Math.min(2500, Math.max(300, Math.ceil((needed / restoreRate) * 1000)));
           await new Promise((resolve) => setTimeout(resolve, waitMs));
         }
 

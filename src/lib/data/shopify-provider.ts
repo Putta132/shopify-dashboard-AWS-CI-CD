@@ -38,7 +38,7 @@ const PRODUCTS_QUERY = `
             url
           }
         }
-        variants(first: 25) {
+        variants(first: 15) {
           nodes {
             id
             title
@@ -419,9 +419,9 @@ export class ShopifyDataProvider implements DataProvider {
           const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
           return conn;
         },
-        40,
+        25,
         undefined,
-        { cacheKeyPrefix: 'shopify:products', pageSize: 50 }
+        { cacheKeyPrefix: 'shopify:products', pageSize: 100 }
       );
 
       return rawNodes.map((n) => {
