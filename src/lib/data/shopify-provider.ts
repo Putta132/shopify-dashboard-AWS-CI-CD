@@ -38,7 +38,7 @@ const PRODUCTS_QUERY = `
             url
           }
         }
-        variants(first: 15) {
+        variants(first: 10) {
           nodes {
             id
             title
@@ -419,9 +419,9 @@ export class ShopifyDataProvider implements DataProvider {
           const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
           return conn;
         },
-        25,
+        15,
         undefined,
-        { cacheKeyPrefix: 'shopify:products', pageSize: 100 }
+        { cacheKeyPrefix: 'shopify:products', pageSize: 250 }
       );
 
       return rawNodes.map((n) => {
@@ -495,9 +495,9 @@ export class ShopifyDataProvider implements DataProvider {
           const conn = data.orders as { nodes: RawOrderNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
           return conn;
         },
-        25,
+        15,
         { query: queryStr },
-        { cacheKeyPrefix: cachePrefix, pageSize: 100 }
+        { cacheKeyPrefix: cachePrefix, pageSize: 150 }
       );
 
       return rawNodes.map((n) => {

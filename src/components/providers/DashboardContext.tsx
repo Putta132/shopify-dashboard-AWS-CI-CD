@@ -2,6 +2,11 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
+interface StockAlertsCount {
+  lowStockCount: number;
+  outOfStockCount: number;
+}
+
 interface DashboardContextValue {
   dateRange: string;
   setDateRange: (range: string) => void;
@@ -12,6 +17,8 @@ interface DashboardContextValue {
   lowStockThreshold: number;
   setLowStockThreshold: (n: number) => void;
   isMockData: boolean;
+  stockAlerts: StockAlertsCount | null;
+  setStockAlerts: (counts: StockAlertsCount) => void;
 }
 
 const DashboardContext = createContext<DashboardContextValue | undefined>(undefined);
@@ -22,6 +29,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [customTo, setCustomTo] = useState<string>('');
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
   const [isMockData, setIsMockData] = useState<boolean>(true);
+  const [stockAlerts, setStockAlerts] = useState<StockAlertsCount | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -50,6 +58,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         lowStockThreshold,
         setLowStockThreshold,
         isMockData,
+        stockAlerts,
+        setStockAlerts,
       }}
     >
       {children}

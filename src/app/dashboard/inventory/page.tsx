@@ -18,7 +18,7 @@ import { InventoryItem, InventoryOverview } from '@/lib/types/inventory';
 import { PaginationParams } from '@/lib/types/dashboard';
 
 export default function InventoryPage() {
-  const { lowStockThreshold: threshold, setLowStockThreshold: setThreshold } = useDashboardContext();
+  const { lowStockThreshold: threshold, setLowStockThreshold: setThreshold, setStockAlerts } = useDashboardContext();
   const [overview, setOverview] = useState<InventoryOverview | null>(null);
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [pagination, setPagination] = useState<PaginationParams>({ page: 1, pageSize: 15, total: 0, totalPages: 1 });
@@ -64,7 +64,7 @@ export default function InventoryPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, threshold, search, brand, category, stockStatus]);
+  }, [page, threshold, search, brand, category, stockStatus, setStockAlerts]);
 
   useEffect(() => {
     let active = true;
@@ -89,6 +89,12 @@ export default function InventoryPage() {
           setItems(json.items);
           setPagination(json.pagination);
           setError(null);
+          if (json?.overview) {
+            setStockAlerts({
+              lowStockCount: json.overview.lowStockCount || 0,
+              outOfStockCount: json.overview.outOfStockCount || 0,
+            });
+          }
         }
       })
       .catch((err) => {
@@ -100,7 +106,7 @@ export default function InventoryPage() {
     return () => {
       active = false;
     };
-  }, [page, threshold, search, brand, category, stockStatus]);
+  }, [page, threshold, search, brand, category, stockStatus, setStockAlerts]);
 
   return (
     <div className="space-y-6">

@@ -55,7 +55,7 @@ function pctChange(curr: number, prev: number): { change: number | null; type: '
 }
 
 export default function OverviewPage() {
-  const { dateRange, customFrom, customTo, lowStockThreshold } = useDashboardContext();
+  const { dateRange, customFrom, customTo, lowStockThreshold, setStockAlerts } = useDashboardContext();
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +81,7 @@ export default function OverviewPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateRange, customFrom, customTo, lowStockThreshold]);
+  }, [dateRange, customFrom, customTo, lowStockThreshold, setStockAlerts]);
 
   useEffect(() => {
     let active = true;
@@ -102,6 +102,12 @@ export default function OverviewPage() {
         if (active) {
           setData(json);
           setError(null);
+          if (json?.overview) {
+            setStockAlerts({
+              lowStockCount: json.overview.lowStockProducts || 0,
+              outOfStockCount: json.overview.outOfStockProducts || 0,
+            });
+          }
         }
       })
       .catch((err) => {
@@ -113,7 +119,7 @@ export default function OverviewPage() {
     return () => {
       active = false;
     };
-  }, [dateRange, customFrom, customTo, lowStockThreshold]);
+  }, [dateRange, customFrom, customTo, lowStockThreshold, setStockAlerts]);
 
   if (loading) {
     return (

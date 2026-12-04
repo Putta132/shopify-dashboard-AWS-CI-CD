@@ -15,45 +15,16 @@ interface HeaderProps {
 
 export function Header({ onOpenMobileMenu }: HeaderProps) {
   const pathname = usePathname();
-  const { lowStockThreshold } = useDashboardContext();
+  const { lowStockThreshold, isMockData, stockAlerts, setStockAlerts } = useDashboardContext();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStoreMenu, setShowStoreMenu] = useState(false);
   const [alertsDismissed, setAlertsDismissed] = useState(false);
-  const [lowStockCount, setLowStockCount] = useState<number>(0);
-  const [outOfStockCount, setOutOfStockCount] = useState<number>(0);
-  const [dataSource, setDataSource] = useState<string>('mock');
   const headerRef = useRef<HTMLDivElement>(null);
 
   const activeNav = NAV_ITEMS.find((item) =>
     item.href === '/dashboard' ? pathname === '/dashboard' : pathname.startsWith(item.href)
   );
   const pageTitle = activeNav?.label || 'Dashboard';
-
-  useEffect(() => {
-    let active = true;
-    fetch(`/api/inventory?threshold=${lowStockThreshold}&page=1&pageSize=1`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (active && json?.overview) {
-          setLowStockCount(json.overview.lowStockCount || 0);
-          setOutOfStockCount(json.overview.outOfStockCount || 0);
-        }
-      })
-      .catch(() => null);
-
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (active && json?.dataSource) {
-          setDataSource(json.dataSource);
-        }
-      })
-      .catch(() => null);
-
-    return () => {
-      active = false;
-    };
-  }, [lowStockThreshold]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -66,6 +37,28 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const handleToggleNotifications = () => {
+    const nextOpen = !showNotifications;
+    setShowNotifications(nextOpen);
+    setShowStoreMenu(false);
+    // Lazy-load stock alerts only when bell is opened and counts aren't populated yet
+    if (nextOpen && !stockAlerts) {
+      fetch(`/api/inventory?threshold=${lowStockThreshold}&page=1&pageSize=1`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (json?.overview) {
+            setStockAlerts({
+              lowStockCount: json.overview.lowStockCount || 0,
+              outOfStockCount: json.overview.outOfStockCount || 0,
+            });
+          }
+        })
+        .catch(() => null);
+    }
+  };
+
+  const lowStockCount = stockAlerts?.lowStockCount ?? 0;
+  const outOfStockCount = stockAlerts?.outOfStockCount ?? 0;
   const alertItemsCount = (lowStockCount > 0 ? 1 : 0) + (outOfStockCount > 0 ? 1 : 0);
   const badgeCount = alertsDismissed ? 0 : alertItemsCount;
 
@@ -98,10 +91,7 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
         <div className="relative">
           <button
             type="button"
-            onClick={() => {
-              setShowNotifications(!showNotifications);
-              setShowStoreMenu(false);
-            }}
+            onClick={handleToggleNotifications}
             aria-label="Notifications"
             className="relative rounded-lg border border-[#2a2a2a] bg-[#161616] p-2 text-gray-400 hover:text-white hover:border-[#3a3a3a] transition-colors"
           >
@@ -193,8 +183,8 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
                 </div>
                 <div className="flex justify-between text-[11px]">
                   <span className="text-gray-500">API Mode</span>
-                  <span className={dataSource === 'shopify' ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
-                    {dataSource === 'shopify' ? 'Live Shopify' : 'Demo / Mock'}
+                  <span className={!isMockData ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+                    {!isMockData ? 'Live Shopify' : 'Demo / Mock'}
                   </span>
                 </div>
               </div>
