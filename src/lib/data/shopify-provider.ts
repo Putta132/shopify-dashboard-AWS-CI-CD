@@ -65,6 +65,14 @@ const PRODUCTS_COUNT_QUERY = `
   }
 `;
 
+const PRODUCTS_FILTERED_COUNT_QUERY = `
+  query FetchFilteredProductsCount($query: String!) {
+    productsCount(query: $query, limit: null) {
+      count
+    }
+  }
+`;
+
 const PRODUCTS_FILTERED_QUERY = `
   query FetchFilteredProducts($first: Int!, $after: String, $query: String!) {
     products(first: $first, after: $after, query: $query) {
@@ -444,6 +452,17 @@ export class ShopifyDataProvider implements DataProvider {
   private pendingInventory = new Map<number, Promise<InventoryItem[]>>();
   private pendingOrders = new Map<string, Promise<Order[]>>();
   private pendingCustomers: Promise<CustomerSummary[]> | null = null;
+  private pendingStockSummary = new Map<
+    number,
+    Promise<{ totalProducts: number; lowStockProducts: number; outOfStockProducts: number; lowStockAlerts: InventoryItem[] }>
+  >();
+  private cachedStockSummaries = new Map<
+    number,
+    {
+      data: { totalProducts: number; lowStockProducts: number; outOfStockProducts: number; lowStockAlerts: InventoryItem[] };
+      expiresAt: number;
+    }
+  >();
   private cachedOrderWindows: Array<{ fromMs: number; toMs: number; orders: Order[]; expiresAt: number }> = [];
 
   private getClient(): ShopifyAdminClient {
@@ -683,79 +702,104 @@ export class ShopifyDataProvider implements DataProvider {
     outOfStockProducts: number;
     lowStockAlerts: InventoryItem[];
   }> {
-    const client = this.getClient();
-    const maxTotalFilter = Math.max(50, threshold * 10);
-
-    const [countRes, outOfStockNodes, lowStockNodes] = await Promise.all([
-      client.graphql<{ productsCount: { count: number } }>(
-        PRODUCTS_COUNT_QUERY,
-        undefined,
-        { cacheKey: 'shopify:products-count' }
-      ),
-      client.paginateGraphql<RawProductNode>(
-        PRODUCTS_FILTERED_QUERY,
-        (data) => data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } },
-        10,
-        { query: 'inventory_total:<=0' },
-        { cacheKeyPrefix: 'shopify:oos-products', pageSize: 250 }
-      ),
-      client.paginateGraphql<RawProductNode>(
-        PRODUCTS_FILTERED_QUERY,
-        (data) => data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } },
-        10,
-        { query: `inventory_total:>0 inventory_total:<=${maxTotalFilter}` },
-        { cacheKeyPrefix: `shopify:low-products:${maxTotalFilter}`, pageSize: 250 }
-      ),
-    ]);
-
-    const lowProducts = lowStockNodes.filter(
-      (p) => p.totalInventory > 0 && p.totalInventory <= threshold * Math.max(1, p.variants?.nodes?.length || 1)
-    );
-
-    const lowStockAlerts: InventoryItem[] = [];
-    for (const p of lowProducts) {
-      if (lowStockAlerts.length >= 10) break;
-      const img = p.images?.nodes[0]?.url || '';
-      const category = p.category?.name || p.productType || 'Uncategorized';
-      for (const v of p.variants?.nodes || []) {
-        const qty = v.inventoryQuantity ?? 0;
-        if (qty > 0 && qty <= threshold) {
-          lowStockAlerts.push({
-            productId: p.id,
-            variantId: v.id,
-            productTitle: p.title,
-            variantTitle: v.title,
-            sku: v.sku || 'N/A',
-            vendor: p.vendor || 'Unbranded',
-            category,
-            inventoryQuantity: qty,
-            price: toNumber(v.price),
-            location: 'Primary Location',
-            status: 'low-stock',
-            imageUrl: img,
-            lowStockThreshold: threshold,
-            reorderSuggestion: Math.max(5, threshold * 2 - qty),
-          });
-          if (lowStockAlerts.length >= 10) break;
-        }
-      }
+    const cached = this.cachedStockSummaries.get(threshold);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
     }
 
-    return {
-      totalProducts: countRes.productsCount?.count ?? 0,
-      lowStockProducts: lowProducts.length,
-      outOfStockProducts: outOfStockNodes.length,
-      lowStockAlerts,
-    };
+    const existing = this.pendingStockSummary.get(threshold);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async () => {
+      const client = this.getClient();
+      const maxTotalFilter = Math.max(50, threshold * 10);
+      const lowCountFilter = `inventory_total:>0 inventory_total:<=${Math.max(threshold * 2, threshold + 5)}`;
+
+      const [countRes, oosCountRes, lowCountRes, lowAlertsRes] = await Promise.all([
+        client.graphql<{ productsCount: { count: number } }>(
+          PRODUCTS_COUNT_QUERY,
+          undefined,
+          { cacheKey: 'shopify:products-count' }
+        ),
+        client.graphql<{ productsCount: { count: number } }>(
+          PRODUCTS_FILTERED_COUNT_QUERY,
+          { query: 'inventory_total:<=0' },
+          { cacheKey: 'shopify:oos-count' }
+        ),
+        client.graphql<{ productsCount: { count: number } }>(
+          PRODUCTS_FILTERED_COUNT_QUERY,
+          { query: lowCountFilter },
+          { cacheKey: `shopify:low-count:${threshold}` }
+        ),
+        client.graphql<{ products: { nodes: RawProductNode[] } }>(
+          PRODUCTS_FILTERED_QUERY,
+          { first: 25, query: `inventory_total:>0 inventory_total:<=${maxTotalFilter}` },
+          { cacheKey: `shopify:low-alerts:${threshold}` }
+        ),
+      ]);
+
+      const lowStockNodes = lowAlertsRes.products?.nodes || [];
+      const lowProducts = lowStockNodes.filter(
+        (p) => p.totalInventory > 0 && p.totalInventory <= threshold * Math.max(1, p.variants?.nodes?.length || 1)
+      );
+
+      const lowStockAlerts: InventoryItem[] = [];
+      for (const p of lowProducts) {
+        if (lowStockAlerts.length >= 10) break;
+        const img = p.images?.nodes[0]?.url || '';
+        const category = p.category?.name || p.productType || 'Uncategorized';
+        for (const v of p.variants?.nodes || []) {
+          const qty = v.inventoryQuantity ?? 0;
+          if (qty > 0 && qty <= threshold) {
+            lowStockAlerts.push({
+              productId: p.id,
+              variantId: v.id,
+              productTitle: p.title,
+              variantTitle: v.title,
+              sku: v.sku || 'N/A',
+              vendor: p.vendor || 'Unbranded',
+              category,
+              inventoryQuantity: qty,
+              price: toNumber(v.price),
+              location: 'Primary Location',
+              status: 'low-stock',
+              imageUrl: img,
+              lowStockThreshold: threshold,
+              reorderSuggestion: Math.max(5, threshold * 2 - qty),
+            });
+            if (lowStockAlerts.length >= 10) break;
+          }
+        }
+      }
+
+      const result = {
+        totalProducts: countRes.productsCount?.count ?? 0,
+        lowStockProducts: lowCountRes.productsCount?.count ?? lowProducts.length,
+        outOfStockProducts: oosCountRes.productsCount?.count ?? 0,
+        lowStockAlerts,
+      };
+      this.cachedStockSummaries.set(threshold, {
+        data: result,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      return result;
+    })().finally(() => {
+      this.pendingStockSummary.delete(threshold);
+    });
+
+    this.pendingStockSummary.set(threshold, promise);
+    return promise;
   }
 
-  async getDashboardOverview(from: Date, to: Date, threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<DashboardOverview> {
+  private buildDashboardOverview(
+    from: Date,
+    to: Date,
+    stockSummary: { totalProducts: number; lowStockProducts: number; outOfStockProducts: number },
+    orders: Order[]
+  ): DashboardOverview {
     const prev = getPreviousPeriod(from, to);
-    const [stockSummary, orders] = await Promise.all([
-      this.fetchOverviewStockSummary(threshold),
-      this.fetchOrdersInWindow(prev.from, to),
-    ]);
-
     const currentOrders = orders.filter((o) => inRange(o.createdAt, from, to) && !o.cancelledAt);
     const prevOrders = orders.filter((o) => inRange(o.createdAt, prev.from, prev.to) && !o.cancelledAt);
 
@@ -795,6 +839,15 @@ export class ShopifyDataProvider implements DataProvider {
     };
   }
 
+  async getDashboardOverview(from: Date, to: Date, threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<DashboardOverview> {
+    const prev = getPreviousPeriod(from, to);
+    const [stockSummary, orders] = await Promise.all([
+      this.fetchOverviewStockSummary(threshold),
+      this.fetchOrdersInWindow(prev.from, to),
+    ]);
+    return this.buildDashboardOverview(from, to, stockSummary, orders);
+  }
+
   /**
    * Fast single-pass Overview bundle: avoids scanning all 2,500+ products on initial dashboard load
    * and reuses the single 60-day orders fetch across Overview, Sales, Top Products, and Recent Orders.
@@ -811,10 +864,12 @@ export class ShopifyDataProvider implements DataProvider {
       this.fetchOrdersInWindow(prev.from, to),
     ]);
 
-    const overview = await this.getDashboardOverview(from, to, threshold);
-    const sales = await this.getSalesAnalytics(from, to, granularity);
-    const ordersOverview = await this.getOrdersOverview(from, to);
-    const recentOrders = await this.getOrdersPaginated({ page: 1, pageSize: 6, from, to });
+    const overview = this.buildDashboardOverview(from, to, stockSummary, allOrders);
+    const [sales, ordersOverview, recentOrders] = await Promise.all([
+      this.getSalesAnalytics(from, to, granularity),
+      this.getOrdersOverview(from, to),
+      this.getOrdersPaginated({ page: 1, pageSize: 6, from, to }),
+    ]);
 
     // Derive top 5 selling products directly from current-period orders (0 extra product API calls)
     const currentOrders = allOrders.filter((o) => inRange(o.createdAt, from, to) && !o.cancelledAt);

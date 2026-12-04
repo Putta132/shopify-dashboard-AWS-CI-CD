@@ -5,6 +5,7 @@ import { getDateRange } from '@/lib/utils/dates';
 import { requireApiSession } from '@/lib/auth/session';
 
 export async function GET(req: NextRequest) {
+  const t0 = Date.now();
   const unauthorized = await requireApiSession(req.cookies);
   if (unauthorized) return unauthorized;
   try {
@@ -22,6 +23,7 @@ export async function GET(req: NextRequest) {
 
     if (provider instanceof ShopifyDataProvider) {
       const bundle = await provider.getOverviewBundle(from, to, threshold, granularity);
+      console.info(`[Timing /api/dashboard] range=${range} total=${Date.now() - t0}ms`);
       return NextResponse.json({
         isMockData,
         ...bundle,

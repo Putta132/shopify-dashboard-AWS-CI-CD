@@ -19,6 +19,7 @@ function checkRateLimit(ip: string): boolean {
 }
 
 export async function POST(req: NextRequest) {
+  const t0 = Date.now();
   try {
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
     if (!checkRateLimit(ip)) {
@@ -61,6 +62,7 @@ export async function POST(req: NextRequest) {
       maxAge: SESSION_TTL_SECONDS,
     });
 
+    console.info(`[Timing /api/auth/login] total=${Date.now() - t0}ms`);
     return res;
   } catch {
     return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 });

@@ -14,6 +14,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/Badge';
 import { DemoBanner } from '@/components/ui/DemoBanner';
@@ -93,12 +94,26 @@ export default function OverviewPage() {
       qs.set('from', customFrom);
       qs.set('to', customTo);
     }
-    fetch(`/api/dashboard?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load executive overview');
-        return res.json();
-      })
+    const cacheKey = `dashboard:${qs.toString()}`;
+    const cached = getClientCache<DashboardPayload>(cacheKey);
+
+    const loader: Promise<DashboardPayload> = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/dashboard?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load executive overview');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) {
+          setClientCache(cacheKey, json, 2 * 60 * 1000);
+        }
         if (active) {
           setData(json);
           setError(null);

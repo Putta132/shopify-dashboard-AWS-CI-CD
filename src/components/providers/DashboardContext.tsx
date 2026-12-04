@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 
 interface StockAlertsCount {
   lowStockCount: number;
@@ -28,16 +29,23 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
-  const [isMockData, setIsMockData] = useState<boolean>(true);
+  const [isMockData, setIsMockData] = useState<boolean>(false);
   const [stockAlerts, setStockAlerts] = useState<StockAlertsCount | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
+    const cachedHealth = getClientCache<{ dataSource?: string }>('health');
+    const healthPromise = cachedHealth?.dataSource
+      ? Promise.resolve(cachedHealth)
+      : fetch('/api/health').then((r) => (r.ok ? r.json() : null));
+
+    healthPromise
       .then((json) => {
-        if (active && json?.dataSource) {
-          setIsMockData(json.dataSource !== 'shopify');
+        if (json?.dataSource) {
+          setClientCache('health', { dataSource: json.dataSource }, 5 * 60 * 1000);
+          if (active) {
+            setIsMockData(json.dataSource !== 'shopify');
+          }
         }
       })
       .catch(() => null);
