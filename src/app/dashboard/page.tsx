@@ -81,7 +81,7 @@ export default function OverviewPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateRange, customFrom, customTo, lowStockThreshold, setStockAlerts]);
+  }, [dateRange, customFrom, customTo, lowStockThreshold]);
 
   useEffect(() => {
     let active = true;

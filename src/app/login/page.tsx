@@ -25,8 +25,7 @@ export default function LoginPage() {
       if (!res.ok) {
         throw new Error(json.error || 'Sign in failed');
       }
-      router.push('/dashboard');
-      router.refresh();
+      router.replace('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in');
     } finally {

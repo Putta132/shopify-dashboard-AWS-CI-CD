@@ -64,7 +64,7 @@ export default function InventoryPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, threshold, search, brand, category, stockStatus, setStockAlerts]);
+  }, [page, threshold, search, brand, category, stockStatus]);
 
   useEffect(() => {
     let active = true;

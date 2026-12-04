@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDataProvider } from '@/lib/data';
+import { ShopifyDataProvider } from '@/lib/data/shopify-provider';
 import { getDateRange } from '@/lib/utils/dates';
 import { requireApiSession } from '@/lib/auth/session';
 
@@ -16,10 +17,20 @@ export async function GET(req: NextRequest) {
 
     const { from, to } = getDateRange(range, customFrom, customTo);
     const provider = getDataProvider();
+    const isMockData = (process.env.DATA_SOURCE || 'mock') === 'mock';
+    const granularity = range === '12m' ? 'monthly' : 'daily';
+
+    if (provider instanceof ShopifyDataProvider) {
+      const bundle = await provider.getOverviewBundle(from, to, threshold, granularity);
+      return NextResponse.json({
+        isMockData,
+        ...bundle,
+      });
+    }
 
     const [overview, sales, products, ordersOverview, recentOrders, inventory] = await Promise.all([
       provider.getDashboardOverview(from, to, threshold),
-      provider.getSalesAnalytics(from, to, range === '12m' ? 'monthly' : 'daily'),
+      provider.getSalesAnalytics(from, to, granularity),
       provider.getProductPerformance(from, to),
       provider.getOrdersOverview(from, to),
       provider.getOrdersPaginated({ page: 1, pageSize: 6, from, to }),
@@ -27,7 +38,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     return NextResponse.json({
-      isMockData: (process.env.DATA_SOURCE || 'mock') === 'mock',
+      isMockData,
       overview,
       revenueOverTime: sales.revenueOverTime,
       ordersOverTime: sales.ordersOverTime,
