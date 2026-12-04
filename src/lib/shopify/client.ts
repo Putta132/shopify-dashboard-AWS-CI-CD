@@ -364,17 +364,19 @@ export class ShopifyAdminClient {
     options?: {
       cacheKeyPrefix?: string;
       cacheTtlSeconds?: number;
+      pageSize?: number;
     }
   ): Promise<TNode[]> {
     const allNodes: TNode[] = [];
     let cursor: string | null = null;
+    const first = options?.pageSize ?? 100;
 
     for (let page = 0; page < maxPages; page++) {
       const data = await this.graphql<Record<string, unknown>>(
         query,
         {
           ...variables,
-          first: 250,
+          first,
           after: cursor,
         },
         options?.cacheKeyPrefix

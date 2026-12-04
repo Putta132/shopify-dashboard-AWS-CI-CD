@@ -10,6 +10,7 @@ import { getPreviousPeriod, formatShortDate, toLocalDateKey } from '@/lib/utils/
 import { BIKE_MODELS, DEFAULT_LOW_STOCK_THRESHOLD, RIDING_STYLES, STATUS_COLORS } from '@/lib/utils/constants';
 
 // --- GraphQL Queries (Shopify Admin API 2026-10) ---
+// Kept intentionally lean so each query stays well under Shopify's 1000-point max query cost.
 
 const PRODUCTS_QUERY = `
   query FetchProducts($first: Int!, $after: String) {
@@ -32,19 +33,12 @@ const PRODUCTS_QUERY = `
         totalInventory
         createdAt
         updatedAt
-        images(first: 5) {
+        images(first: 1) {
           nodes {
             url
           }
         }
-        metafields(first: 10) {
-          nodes {
-            namespace
-            key
-            value
-          }
-        }
-        variants(first: 50) {
+        variants(first: 25) {
           nodes {
             id
             title
@@ -56,12 +50,47 @@ const PRODUCTS_QUERY = `
               name
               value
             }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const INVENTORY_QUERY = `
+  query FetchInventory($first: Int!, $after: String) {
+    products(first: $first, after: $after) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        id
+        title
+        vendor
+        productType
+        category {
+          name
+        }
+        images(first: 1) {
+          nodes {
+            url
+          }
+        }
+        variants(first: 20) {
+          nodes {
+            id
+            title
+            sku
+            price
+            inventoryQuantity
             inventoryItem {
               id
+              tracked
               unitCost {
                 amount
               }
-              inventoryLevels(first: 10) {
+              inventoryLevels(first: 5) {
                 nodes {
                   quantities(names: ["available"]) {
                     name
@@ -140,7 +169,7 @@ const ORDERS_QUERY = `
             }
           }
         }
-        lineItems(first: 50) {
+        lineItems(first: 25) {
           nodes {
             id
             title
@@ -232,6 +261,7 @@ interface RawProductNode {
       selectedOptions?: Array<{ name: string; value: string }>;
       inventoryItem?: {
         id: string;
+        tracked?: boolean;
         unitCost?: RawMoney | null;
         inventoryLevels?: {
           nodes: Array<{
@@ -383,7 +413,7 @@ export class ShopifyDataProvider implements DataProvider {
     return new ShopifyAdminClient();
   }
 
-  private async fetchAllProducts(): Promise<{ products: Product[]; rawNodes: RawProductNode[] }> {
+  private async fetchAllProducts(): Promise<Product[]> {
     const client = this.getClient();
     const rawNodes = await client.paginateGraphql<RawProductNode>(
       PRODUCTS_QUERY,
@@ -391,12 +421,12 @@ export class ShopifyDataProvider implements DataProvider {
         const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
         return conn;
       },
-      20,
+      40,
       undefined,
-      { cacheKeyPrefix: 'shopify:products' }
+      { cacheKeyPrefix: 'shopify:products', pageSize: 50 }
     );
 
-    const products: Product[] = rawNodes.map((n) => {
+    return rawNodes.map((n) => {
       const imgs = (n.images?.nodes || []).map((i) => i.url);
       const variants: ProductVariant[] = (n.variants?.nodes || []).map((v) => {
         const opts = v.selectedOptions || [];
@@ -416,16 +446,6 @@ export class ShopifyDataProvider implements DataProvider {
 
       const bikeCompatibility = extractTagsByList(n.tags || [], BIKE_MODELS);
       const ridingStyle = extractTagsByList(n.tags || [], RIDING_STYLES);
-
-      // Also check metafields only when explicitly present
-      for (const mf of n.metafields?.nodes || []) {
-        if (mf.key === 'bike_compatibility' && mf.value && !bikeCompatibility.includes(mf.value)) {
-          bikeCompatibility.push(mf.value);
-        }
-        if (mf.key === 'riding_style' && mf.value && !ridingStyle.includes(mf.value)) {
-          ridingStyle.push(mf.value);
-        }
-      }
 
       const statusRaw = (n.status || 'ACTIVE').toLowerCase();
       const status: Product['status'] =
@@ -450,15 +470,13 @@ export class ShopifyDataProvider implements DataProvider {
         ridingStyle,
       };
     });
-
-    return { products, rawNodes };
   }
 
   private async fetchOrdersInWindow(from: Date, to: Date): Promise<Order[]> {
     const client = this.getClient();
     const { storeDomain } = getShopifyConfig();
     const storeHandle = storeDomain.replace('.myshopify.com', '');
-    const queryStr = `created_at:>='${from.toISOString()}' AND created_at:<='${to.toISOString()}'`;
+    const queryStr = `created_at:>=${from.toISOString()} created_at:<=${to.toISOString()}`;
     const cachePrefix = `shopify:orders:${toLocalDateKey(from)}:${toLocalDateKey(to)}`;
 
     const rawNodes = await client.paginateGraphql<RawOrderNode>(
@@ -467,9 +485,9 @@ export class ShopifyDataProvider implements DataProvider {
         const conn = data.orders as { nodes: RawOrderNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
         return conn;
       },
-      20,
+      25,
       { query: queryStr },
-      { cacheKeyPrefix: cachePrefix }
+      { cacheKeyPrefix: cachePrefix, pageSize: 100 }
     );
 
     return rawNodes.map((n) => {
@@ -546,9 +564,9 @@ export class ShopifyDataProvider implements DataProvider {
         const conn = data.customers as { nodes: RawCustomerNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
         return conn;
       },
-      10,
+      15,
       undefined,
-      { cacheKeyPrefix: 'shopify:customers' }
+      { cacheKeyPrefix: 'shopify:customers', pageSize: 100 }
     );
 
     return rawNodes.map((c) => {
@@ -568,7 +586,7 @@ export class ShopifyDataProvider implements DataProvider {
 
   async getDashboardOverview(from: Date, to: Date, threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<DashboardOverview> {
     const prev = getPreviousPeriod(from, to);
-    const [{ products }, orders] = await Promise.all([
+    const [products, orders] = await Promise.all([
       this.fetchAllProducts(),
       this.fetchOrdersInWindow(prev.from, to),
     ]);
@@ -759,7 +777,7 @@ export class ShopifyDataProvider implements DataProvider {
   }
 
   private async computeProductAnalytics(from: Date, to: Date): Promise<ProductAnalytics[]> {
-    const [{ products }, orders] = await Promise.all([
+    const [products, orders] = await Promise.all([
       this.fetchAllProducts(),
       this.fetchOrdersInWindow(from, to),
     ]);
@@ -889,8 +907,18 @@ export class ShopifyDataProvider implements DataProvider {
   private async buildInventoryItems(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryItem[]> {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const now = new Date();
-    const [{ rawNodes }, recentOrders] = await Promise.all([
-      this.fetchAllProducts(),
+    const client = this.getClient();
+    const [rawNodes, recentOrders] = await Promise.all([
+      client.paginateGraphql<RawProductNode>(
+        INVENTORY_QUERY,
+        (data) => {
+          const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+          return conn;
+        },
+        60,
+        undefined,
+        { cacheKeyPrefix: 'shopify:inventory', pageSize: 25 }
+      ),
       this.fetchOrdersInWindow(thirtyDaysAgo, now),
     ]);
 
@@ -910,6 +938,7 @@ export class ShopifyDataProvider implements DataProvider {
       for (const v of p.variants?.nodes || []) {
         const sku = v.sku || 'N/A';
         const price = toNumber(v.price);
+        const isTracked = v.inventoryItem?.tracked !== false;
         const unitCostRaw = v.inventoryItem?.unitCost?.amount;
         const costPrice = unitCostRaw !== undefined && unitCostRaw !== null ? toNumber(unitCostRaw) : undefined;
         const levels = v.inventoryItem?.inventoryLevels?.nodes || [];
@@ -919,17 +948,25 @@ export class ShopifyDataProvider implements DataProvider {
 
         if (levels.length === 0) {
           const qty = v.inventoryQuantity ?? 0;
-          const status: InventoryItem['status'] = qty === 0 ? 'out-of-stock' : qty <= threshold ? 'low-stock' : 'in-stock';
+          const status: InventoryItem['status'] = !isTracked
+            ? 'in-stock'
+            : qty === 0
+              ? 'out-of-stock'
+              : qty <= threshold
+                ? 'low-stock'
+                : 'in-stock';
           const daysOfStockRemaining = dailySalesVelocity > 0 ? Math.round((qty / dailySalesVelocity) * 10) / 10 : null;
           let reorderSuggestion = 0;
           let reorderBasis: 'velocity' | 'threshold' = 'threshold';
-          if (dailySalesVelocity > 0 && (qty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
-            reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - qty);
-            reorderBasis = 'velocity';
-          } else if (status === 'out-of-stock') {
-            reorderSuggestion = Math.max(10, threshold * 2);
-          } else if (status === 'low-stock') {
-            reorderSuggestion = Math.max(5, threshold * 2 - qty);
+          if (isTracked) {
+            if (dailySalesVelocity > 0 && (qty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
+              reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - qty);
+              reorderBasis = 'velocity';
+            } else if (status === 'out-of-stock') {
+              reorderSuggestion = Math.max(10, threshold * 2);
+            } else if (status === 'low-stock') {
+              reorderSuggestion = Math.max(5, threshold * 2 - qty);
+            }
           }
 
           items.push({
@@ -958,17 +995,25 @@ export class ShopifyDataProvider implements DataProvider {
           for (const lvl of levels) {
             const availQty = lvl.quantities.find((q) => q.name === 'available')?.quantity ?? 0;
             const locName = lvl.location?.name || 'Primary Location';
-            const status: InventoryItem['status'] = availQty === 0 ? 'out-of-stock' : availQty <= threshold ? 'low-stock' : 'in-stock';
+            const status: InventoryItem['status'] = !isTracked
+              ? 'in-stock'
+              : availQty === 0
+                ? 'out-of-stock'
+                : availQty <= threshold
+                  ? 'low-stock'
+                  : 'in-stock';
             const daysOfStockRemaining = dailySalesVelocity > 0 ? Math.round((availQty / dailySalesVelocity) * 10) / 10 : null;
             let reorderSuggestion = 0;
             let reorderBasis: 'velocity' | 'threshold' = 'threshold';
-            if (dailySalesVelocity > 0 && (availQty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
-              reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - availQty);
-              reorderBasis = 'velocity';
-            } else if (status === 'out-of-stock') {
-              reorderSuggestion = Math.max(10, threshold * 2);
-            } else if (status === 'low-stock') {
-              reorderSuggestion = Math.max(5, threshold * 2 - availQty);
+            if (isTracked) {
+              if (dailySalesVelocity > 0 && (availQty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
+                reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - availQty);
+                reorderBasis = 'velocity';
+              } else if (status === 'out-of-stock') {
+                reorderSuggestion = Math.max(10, threshold * 2);
+              } else if (status === 'low-stock') {
+                reorderSuggestion = Math.max(5, threshold * 2 - availQty);
+              }
             }
 
             items.push({
