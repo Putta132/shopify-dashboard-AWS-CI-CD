@@ -57,53 +57,41 @@ const PRODUCTS_QUERY = `
   }
 `;
 
-const INVENTORY_QUERY = `
-  query FetchInventory($first: Int!, $after: String) {
-    products(first: $first, after: $after) {
-      pageInfo {
-        hasNextPage
-        endCursor
-      }
-      nodes {
+const VARIANT_INVENTORY_NODES_QUERY = `
+  query FetchVariantInventory($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on ProductVariant {
         id
-        title
-        vendor
-        productType
-        category {
-          name
-        }
-        images(first: 1) {
-          nodes {
-            url
+        inventoryItem {
+          id
+          tracked
+          unitCost {
+            amount
           }
-        }
-        variants(first: 15) {
-          nodes {
-            id
-            title
-            sku
-            price
-            inventoryQuantity
-            inventoryItem {
-              id
-              tracked
-              unitCost {
-                amount
+          inventoryLevels(first: 3) {
+            nodes {
+              quantities(names: ["available"]) {
+                name
+                quantity
               }
-              inventoryLevels(first: 3) {
-                nodes {
-                  quantities(names: ["available"]) {
-                    name
-                    quantity
-                  }
-                  location {
-                    name
-                  }
-                }
+              location {
+                name
               }
             }
           }
         }
+      }
+    }
+  }
+`;
+
+const LOCATIONS_QUERY = `
+  query FetchLocations {
+    locations(first: 10) {
+      nodes {
+        id
+        name
+        isActive
       }
     }
   }
@@ -943,7 +931,16 @@ export class ShopifyDataProvider implements DataProvider {
     };
   }
 
-  private async buildInventoryItems(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryItem[]> {
+  private async fetchLocations(): Promise<string[]> {
+    const client = this.getClient();
+    const data = await client.graphql<{
+      locations: { nodes: Array<{ id: string; name: string; isActive: boolean }> };
+    }>(LOCATIONS_QUERY, undefined, { cacheKey: 'shopify:locations' });
+    const active = data.locations.nodes.filter((l) => l.isActive).map((l) => l.name);
+    return active.length > 0 ? active : ['Primary Location'];
+  }
+
+  private async buildBaseInventoryItems(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryItem[]> {
     const existing = this.pendingInventory.get(threshold);
     if (existing) {
       return existing;
@@ -952,66 +949,42 @@ export class ShopifyDataProvider implements DataProvider {
     const promise = (async () => {
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const now = new Date();
-      const client = this.getClient();
-      const [rawNodes, recentOrders] = await Promise.all([
-        client.paginateGraphql<RawProductNode>(
-          INVENTORY_QUERY,
-          (data) => {
-            const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-            return conn;
-          },
-          60,
-          undefined,
-          { cacheKeyPrefix: 'shopify:inventory', pageSize: 30 }
-        ),
+      const [products, recentOrders, locations] = await Promise.all([
+        this.fetchAllProducts(),
         this.fetchOrdersInWindow(thirtyDaysAgo, now),
+        this.fetchLocations(),
       ]);
 
-    const skuSales30d = new Map<string, number>();
-    for (const o of recentOrders) {
-      if (o.cancelledAt) continue;
-      for (const li of o.lineItems) {
-        if (!li.sku || li.sku === 'N/A') continue;
-        skuSales30d.set(li.sku, (skuSales30d.get(li.sku) || 0) + li.quantity);
+      const primaryLocation = locations[0] || 'Primary Location';
+      const skuSales30d = new Map<string, number>();
+      for (const o of recentOrders) {
+        if (o.cancelledAt) continue;
+        for (const li of o.lineItems) {
+          if (!li.sku || li.sku === 'N/A') continue;
+          skuSales30d.set(li.sku, (skuSales30d.get(li.sku) || 0) + li.quantity);
+        }
       }
-    }
 
-    const items: InventoryItem[] = [];
-    for (const p of rawNodes) {
-      const img = p.images?.nodes[0]?.url || '';
-      const category = p.category?.name || p.productType || 'Uncategorized';
-      for (const v of p.variants?.nodes || []) {
-        const sku = v.sku || 'N/A';
-        const price = toNumber(v.price);
-        const isTracked = v.inventoryItem?.tracked !== false;
-        const unitCostRaw = v.inventoryItem?.unitCost?.amount;
-        const costPrice = unitCostRaw !== undefined && unitCostRaw !== null ? toNumber(unitCostRaw) : undefined;
-        const levels = v.inventoryItem?.inventoryLevels?.nodes || [];
-
-        const unitsSold30d = skuSales30d.get(sku) || 0;
-        const dailySalesVelocity = Math.round((unitsSold30d / 30) * 100) / 100;
-
-        if (levels.length === 0) {
+      const items: InventoryItem[] = [];
+      for (const p of products) {
+        for (const v of p.variants) {
           const qty = v.inventoryQuantity ?? 0;
-          const status: InventoryItem['status'] = !isTracked
-            ? 'in-stock'
-            : qty === 0
-              ? 'out-of-stock'
-              : qty <= threshold
-                ? 'low-stock'
-                : 'in-stock';
-          const daysOfStockRemaining = dailySalesVelocity > 0 ? Math.round((qty / dailySalesVelocity) * 10) / 10 : null;
+          const status: InventoryItem['status'] =
+            qty === 0 ? 'out-of-stock' : qty <= threshold ? 'low-stock' : 'in-stock';
+          const unitsSold30d = skuSales30d.get(v.sku) || 0;
+          const dailySalesVelocity = Math.round((unitsSold30d / 30) * 100) / 100;
+          const daysOfStockRemaining =
+            dailySalesVelocity > 0 ? Math.round((qty / dailySalesVelocity) * 10) / 10 : null;
+
           let reorderSuggestion = 0;
           let reorderBasis: 'velocity' | 'threshold' = 'threshold';
-          if (isTracked) {
-            if (dailySalesVelocity > 0 && (qty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
-              reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - qty);
-              reorderBasis = 'velocity';
-            } else if (status === 'out-of-stock') {
-              reorderSuggestion = Math.max(10, threshold * 2);
-            } else if (status === 'low-stock') {
-              reorderSuggestion = Math.max(5, threshold * 2 - qty);
-            }
+          if (dailySalesVelocity > 0 && (qty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
+            reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - qty);
+            reorderBasis = 'velocity';
+          } else if (status === 'out-of-stock') {
+            reorderSuggestion = Math.max(10, threshold * 2);
+          } else if (status === 'low-stock') {
+            reorderSuggestion = Math.max(5, threshold * 2 - qty);
           }
 
           items.push({
@@ -1019,16 +992,14 @@ export class ShopifyDataProvider implements DataProvider {
             variantId: v.id,
             productTitle: p.title,
             variantTitle: v.title,
-            sku,
-            vendor: p.vendor || 'Unbranded',
-            category,
+            sku: v.sku,
+            vendor: p.vendor,
+            category: p.category,
             inventoryQuantity: qty,
-            price,
-            costPrice,
-            inventoryValue: costPrice !== undefined ? costPrice * qty : undefined,
-            location: 'Primary Location',
+            price: v.price,
+            location: primaryLocation,
             status,
-            imageUrl: img,
+            imageUrl: p.imageUrl,
             lowStockThreshold: threshold,
             reorderSuggestion,
             unitsSold30d,
@@ -1036,57 +1007,8 @@ export class ShopifyDataProvider implements DataProvider {
             daysOfStockRemaining,
             reorderBasis,
           });
-        } else {
-          for (const lvl of levels) {
-            const availQty = lvl.quantities.find((q) => q.name === 'available')?.quantity ?? 0;
-            const locName = lvl.location?.name || 'Primary Location';
-            const status: InventoryItem['status'] = !isTracked
-              ? 'in-stock'
-              : availQty === 0
-                ? 'out-of-stock'
-                : availQty <= threshold
-                  ? 'low-stock'
-                  : 'in-stock';
-            const daysOfStockRemaining = dailySalesVelocity > 0 ? Math.round((availQty / dailySalesVelocity) * 10) / 10 : null;
-            let reorderSuggestion = 0;
-            let reorderBasis: 'velocity' | 'threshold' = 'threshold';
-            if (isTracked) {
-              if (dailySalesVelocity > 0 && (availQty <= threshold || (daysOfStockRemaining !== null && daysOfStockRemaining < 14))) {
-                reorderSuggestion = Math.max(0, Math.max(Math.ceil(dailySalesVelocity * 21), threshold * 2) - availQty);
-                reorderBasis = 'velocity';
-              } else if (status === 'out-of-stock') {
-                reorderSuggestion = Math.max(10, threshold * 2);
-              } else if (status === 'low-stock') {
-                reorderSuggestion = Math.max(5, threshold * 2 - availQty);
-              }
-            }
-
-            items.push({
-              productId: p.id,
-              variantId: `${v.id}_${locName}`,
-              productTitle: p.title,
-              variantTitle: v.title,
-              sku,
-              vendor: p.vendor || 'Unbranded',
-              category,
-              inventoryQuantity: availQty,
-              price,
-              costPrice,
-              inventoryValue: costPrice !== undefined ? costPrice * availQty : undefined,
-              location: locName,
-              status,
-              imageUrl: img,
-              lowStockThreshold: threshold,
-              reorderSuggestion,
-              unitsSold30d,
-              dailySalesVelocity,
-              daysOfStockRemaining,
-              reorderBasis,
-            });
-          }
         }
       }
-    }
 
       return items;
     })().finally(() => {
@@ -1097,15 +1019,72 @@ export class ShopifyDataProvider implements DataProvider {
     return promise;
   }
 
+  private async enrichPageInventoryItems(items: InventoryItem[], threshold: number): Promise<InventoryItem[]> {
+    if (items.length === 0) return items;
+    const client = this.getClient();
+    const ids = items.map((i) => i.variantId);
+    const cacheKey = `shopify:inv-nodes:${ids.join(',')}`;
+
+    const data = await client.graphql<{
+      nodes: Array<{
+        id?: string;
+        inventoryItem?: {
+          tracked?: boolean;
+          unitCost?: RawMoney | null;
+          inventoryLevels?: {
+            nodes: Array<{
+              quantities: Array<{ name: string; quantity: number }>;
+              location?: { name: string } | null;
+            }>;
+          };
+        } | null;
+      } | null>;
+    }>(VARIANT_INVENTORY_NODES_QUERY, { ids }, { cacheKey });
+
+    const nodeMap = new Map<string, NonNullable<(typeof data.nodes)[number]>>();
+    for (const n of data.nodes || []) {
+      if (n?.id) nodeMap.set(n.id, n);
+    }
+
+    return items.map((item) => {
+      const node = nodeMap.get(item.variantId);
+      if (!node?.inventoryItem) return item;
+      const isTracked = node.inventoryItem.tracked !== false;
+      const unitCostRaw = node.inventoryItem.unitCost?.amount;
+      const costPrice = unitCostRaw !== undefined && unitCostRaw !== null ? toNumber(unitCostRaw) : undefined;
+      const levels = node.inventoryItem.inventoryLevels?.nodes || [];
+      const primaryLvl = levels[0];
+      const availQty = primaryLvl
+        ? primaryLvl.quantities.find((q) => q.name === 'available')?.quantity ?? item.inventoryQuantity
+        : item.inventoryQuantity;
+      const locName = primaryLvl?.location?.name || item.location;
+
+      const status: InventoryItem['status'] = !isTracked
+        ? 'in-stock'
+        : availQty === 0
+          ? 'out-of-stock'
+          : availQty <= threshold
+            ? 'low-stock'
+            : 'in-stock';
+
+      return {
+        ...item,
+        inventoryQuantity: availQty,
+        location: locName,
+        costPrice,
+        inventoryValue: costPrice !== undefined ? costPrice * availQty : undefined,
+        status,
+        reorderSuggestion: isTracked ? item.reorderSuggestion : 0,
+      };
+    });
+  }
+
   async getInventoryOverview(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryOverview> {
-    const items = await this.buildInventoryItems(threshold);
+    const items = await this.buildBaseInventoryItems(threshold);
     const totalUnits = items.reduce((s, i) => s + i.inventoryQuantity, 0);
     const availableUnits = items.filter((i) => i.inventoryQuantity > 0).reduce((s, i) => s + i.inventoryQuantity, 0);
     const lowStockAlerts = items.filter((i) => i.status === 'low-stock');
     const outOfStockItems = items.filter((i) => i.status === 'out-of-stock');
-
-    const valuedItems = items.filter((i) => i.inventoryValue !== undefined);
-    const totalInventoryValue = valuedItems.length > 0 ? valuedItems.reduce((s, i) => s + (i.inventoryValue || 0), 0) : null;
 
     const brandMap = new Map<string, { units: number; value: number }>();
     const catMap = new Map<string, { units: number; value: number }>();
@@ -1114,12 +1093,10 @@ export class ShopifyDataProvider implements DataProvider {
     for (const i of items) {
       const b = brandMap.get(i.vendor) || { units: 0, value: 0 };
       b.units += i.inventoryQuantity;
-      b.value += i.inventoryValue || 0;
       brandMap.set(i.vendor, b);
 
       const c = catMap.get(i.category) || { units: 0, value: 0 };
       c.units += i.inventoryQuantity;
-      c.value += i.inventoryValue || 0;
       catMap.set(i.category, c);
 
       const l = locMap.get(i.location) || { units: 0, skuCount: 0 };
@@ -1133,7 +1110,7 @@ export class ShopifyDataProvider implements DataProvider {
       availableUnits,
       lowStockCount: lowStockAlerts.length,
       outOfStockCount: outOfStockItems.length,
-      totalInventoryValue,
+      totalInventoryValue: null,
       inventoryByBrand: Array.from(brandMap.entries()).map(([name, d]) => ({ name, ...d })).sort((a, b) => b.units - a.units).slice(0, 12),
       inventoryByCategory: Array.from(catMap.entries()).map(([name, d]) => ({ name, ...d })).sort((a, b) => b.units - a.units),
       inventoryByLocation: Array.from(locMap.entries()).map(([location, d]) => ({ location, ...d })),
@@ -1148,7 +1125,8 @@ export class ShopifyDataProvider implements DataProvider {
     threshold?: number;
     filters?: FilterState;
   }): Promise<{ items: InventoryItem[]; pagination: PaginationParams }> {
-    let items = await this.buildInventoryItems(params.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD);
+    const threshold = params.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
+    let items = await this.buildBaseInventoryItems(threshold);
     const f = params.filters;
 
     if (f) {
@@ -1173,8 +1151,11 @@ export class ShopifyDataProvider implements DataProvider {
     const page = Math.min(Math.max(1, params.page), totalPages);
     const start = (page - 1) * params.pageSize;
 
+    const pageSlice = items.slice(start, start + params.pageSize);
+    const enriched = await this.enrichPageInventoryItems(pageSlice, threshold);
+
     return {
-      items: items.slice(start, start + params.pageSize),
+      items: enriched,
       pagination: { page, pageSize: params.pageSize, total, totalPages },
     };
   }
