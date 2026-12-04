@@ -77,7 +77,7 @@ const INVENTORY_QUERY = `
             url
           }
         }
-        variants(first: 20) {
+        variants(first: 15) {
           nodes {
             id
             title
@@ -90,7 +90,7 @@ const INVENTORY_QUERY = `
               unitCost {
                 amount
               }
-              inventoryLevels(first: 5) {
+              inventoryLevels(first: 3) {
                 nodes {
                   quantities(names: ["available"]) {
                     name
@@ -409,179 +409,218 @@ function inRange(dateStr: string, from: Date, to: Date): boolean {
 }
 
 export class ShopifyDataProvider implements DataProvider {
+  private pendingProducts: Promise<Product[]> | null = null;
+  private pendingInventory = new Map<number, Promise<InventoryItem[]>>();
+  private pendingOrders = new Map<string, Promise<Order[]>>();
+  private pendingCustomers: Promise<CustomerSummary[]> | null = null;
+
   private getClient(): ShopifyAdminClient {
     return new ShopifyAdminClient();
   }
 
   private async fetchAllProducts(): Promise<Product[]> {
-    const client = this.getClient();
-    const rawNodes = await client.paginateGraphql<RawProductNode>(
-      PRODUCTS_QUERY,
-      (data) => {
-        const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-        return conn;
-      },
-      40,
-      undefined,
-      { cacheKeyPrefix: 'shopify:products', pageSize: 50 }
-    );
+    if (this.pendingProducts) {
+      return this.pendingProducts;
+    }
 
-    return rawNodes.map((n) => {
-      const imgs = (n.images?.nodes || []).map((i) => i.url);
-      const variants: ProductVariant[] = (n.variants?.nodes || []).map((v) => {
-        const opts = v.selectedOptions || [];
-        const sizeOpt = opts.find((o) => o.name.toLowerCase() === 'size')?.value;
-        const colorOpt = opts.find((o) => o.name.toLowerCase() === 'color' || o.name.toLowerCase() === 'colour')?.value;
+    const promise = (async () => {
+      const client = this.getClient();
+      const rawNodes = await client.paginateGraphql<RawProductNode>(
+        PRODUCTS_QUERY,
+        (data) => {
+          const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+          return conn;
+        },
+        40,
+        undefined,
+        { cacheKeyPrefix: 'shopify:products', pageSize: 50 }
+      );
+
+      return rawNodes.map((n) => {
+        const imgs = (n.images?.nodes || []).map((i) => i.url);
+        const variants: ProductVariant[] = (n.variants?.nodes || []).map((v) => {
+          const opts = v.selectedOptions || [];
+          const sizeOpt = opts.find((o) => o.name.toLowerCase() === 'size')?.value;
+          const colorOpt = opts.find((o) => o.name.toLowerCase() === 'color' || o.name.toLowerCase() === 'colour')?.value;
+          return {
+            id: v.id,
+            title: v.title,
+            sku: v.sku || 'N/A',
+            price: toNumber(v.price),
+            compareAtPrice: v.compareAtPrice ? toNumber(v.compareAtPrice) : undefined,
+            inventoryQuantity: v.inventoryQuantity ?? 0,
+            size: sizeOpt,
+            color: colorOpt,
+          };
+        });
+
+        const bikeCompatibility = extractTagsByList(n.tags || [], BIKE_MODELS);
+        const ridingStyle = extractTagsByList(n.tags || [], RIDING_STYLES);
+
+        const statusRaw = (n.status || 'ACTIVE').toLowerCase();
+        const status: Product['status'] =
+          statusRaw === 'draft' ? 'draft' : statusRaw === 'archived' ? 'archived' : 'active';
+
         return {
-          id: v.id,
-          title: v.title,
-          sku: v.sku || 'N/A',
-          price: toNumber(v.price),
-          compareAtPrice: v.compareAtPrice ? toNumber(v.compareAtPrice) : undefined,
-          inventoryQuantity: v.inventoryQuantity ?? 0,
-          size: sizeOpt,
-          color: colorOpt,
+          id: n.id,
+          title: n.title,
+          handle: n.handle,
+          vendor: n.vendor || 'Unbranded',
+          productType: n.productType || 'General',
+          category: n.category?.name || n.productType || 'Uncategorized',
+          tags: n.tags || [],
+          status,
+          imageUrl: imgs[0] || '',
+          images: imgs,
+          variants,
+          totalInventory: n.totalInventory ?? variants.reduce((s, v) => s + v.inventoryQuantity, 0),
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+          bikeCompatibility,
+          ridingStyle,
         };
       });
-
-      const bikeCompatibility = extractTagsByList(n.tags || [], BIKE_MODELS);
-      const ridingStyle = extractTagsByList(n.tags || [], RIDING_STYLES);
-
-      const statusRaw = (n.status || 'ACTIVE').toLowerCase();
-      const status: Product['status'] =
-        statusRaw === 'draft' ? 'draft' : statusRaw === 'archived' ? 'archived' : 'active';
-
-      return {
-        id: n.id,
-        title: n.title,
-        handle: n.handle,
-        vendor: n.vendor || 'Unbranded',
-        productType: n.productType || 'General',
-        category: n.category?.name || n.productType || 'Uncategorized',
-        tags: n.tags || [],
-        status,
-        imageUrl: imgs[0] || '',
-        images: imgs,
-        variants,
-        totalInventory: n.totalInventory ?? variants.reduce((s, v) => s + v.inventoryQuantity, 0),
-        createdAt: n.createdAt,
-        updatedAt: n.updatedAt,
-        bikeCompatibility,
-        ridingStyle,
-      };
+    })().finally(() => {
+      this.pendingProducts = null;
     });
+
+    this.pendingProducts = promise;
+    return promise;
   }
 
   private async fetchOrdersInWindow(from: Date, to: Date): Promise<Order[]> {
-    const client = this.getClient();
-    const { storeDomain } = getShopifyConfig();
-    const storeHandle = storeDomain.replace('.myshopify.com', '');
-    const queryStr = `created_at:>=${from.toISOString()} created_at:<=${to.toISOString()}`;
     const cachePrefix = `shopify:orders:${toLocalDateKey(from)}:${toLocalDateKey(to)}`;
+    const existing = this.pendingOrders.get(cachePrefix);
+    if (existing) {
+      return existing;
+    }
 
-    const rawNodes = await client.paginateGraphql<RawOrderNode>(
-      ORDERS_QUERY,
-      (data) => {
-        const conn = data.orders as { nodes: RawOrderNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-        return conn;
-      },
-      25,
-      { query: queryStr },
-      { cacheKeyPrefix: cachePrefix, pageSize: 100 }
-    );
+    const promise = (async () => {
+      const client = this.getClient();
+      const { storeDomain } = getShopifyConfig();
+      const storeHandle = storeDomain.replace('.myshopify.com', '');
+      const queryStr = `created_at:>=${from.toISOString()} created_at:<=${to.toISOString()}`;
 
-    return rawNodes.map((n) => {
-      const numericId = extractNumericId(n.id);
-      const { displayLabel } = anonymizeName(n.customer?.firstName, n.customer?.lastName);
-      const nameParts = displayLabel.split(' ');
+      const rawNodes = await client.paginateGraphql<RawOrderNode>(
+        ORDERS_QUERY,
+        (data) => {
+          const conn = data.orders as { nodes: RawOrderNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+          return conn;
+        },
+        25,
+        { query: queryStr },
+        { cacheKeyPrefix: cachePrefix, pageSize: 100 }
+      );
 
-      const lineItems: OrderLineItem[] = (n.lineItems?.nodes || []).map((li) => {
-        const tags = li.product?.tags || [];
+      return rawNodes.map((n) => {
+        const numericId = extractNumericId(n.id);
+        const { displayLabel } = anonymizeName(n.customer?.firstName, n.customer?.lastName);
+        const nameParts = displayLabel.split(' ');
+
+        const lineItems: OrderLineItem[] = (n.lineItems?.nodes || []).map((li) => {
+          const tags = li.product?.tags || [];
+          return {
+            id: li.id,
+            title: li.title,
+            variantTitle: li.variantTitle || 'Default',
+            quantity: li.quantity,
+            price: toNumber(li.originalUnitPriceSet?.shopMoney?.amount),
+            totalDiscount: toNumber(li.totalDiscountSet?.shopMoney?.amount),
+            sku: li.sku || 'N/A',
+            vendor: li.vendor || 'Unbranded',
+            productId: li.product?.id || '',
+            category: li.product?.category?.name || li.product?.productType || 'Uncategorized',
+            bikeCompatibility: extractTagsByList(tags, BIKE_MODELS),
+          };
+        });
+
+        const refunds = (n.refunds || []).map((r) => ({
+          id: r.id,
+          createdAt: r.createdAt,
+          amount: toNumber(r.totalRefundedSet?.shopMoney?.amount),
+          reason: r.note || undefined,
+        }));
+
         return {
-          id: li.id,
-          title: li.title,
-          variantTitle: li.variantTitle || 'Default',
-          quantity: li.quantity,
-          price: toNumber(li.originalUnitPriceSet?.shopMoney?.amount),
-          totalDiscount: toNumber(li.totalDiscountSet?.shopMoney?.amount),
-          sku: li.sku || 'N/A',
-          vendor: li.vendor || 'Unbranded',
-          productId: li.product?.id || '',
-          category: li.product?.category?.name || li.product?.productType || 'Uncategorized',
-          bikeCompatibility: extractTagsByList(tags, BIKE_MODELS),
+          id: n.id,
+          orderNumber: n.name,
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+          totalPrice: toNumber(n.totalPriceSet?.shopMoney?.amount),
+          subtotalPrice: toNumber(n.subtotalPriceSet?.shopMoney?.amount),
+          totalDiscounts: toNumber(n.totalDiscountsSet?.shopMoney?.amount),
+          totalTax: toNumber(n.totalTaxSet?.shopMoney?.amount),
+          currency: n.totalPriceSet?.shopMoney?.currencyCode || 'INR',
+          financialStatus: mapFinancialStatus(n.displayFinancialStatus),
+          fulfillmentStatus: mapFulfillmentStatus(n.displayFulfillmentStatus),
+          cancelledAt: n.cancelledAt || undefined,
+          cancelReason: n.cancelReason || undefined,
+          customer: {
+            id: n.customer?.id || `guest_${numericId}`,
+            firstName: nameParts[0] || 'Guest',
+            lastName: nameParts[1] || '',
+            ordersCount: toNumber(n.customer?.numberOfOrders) || 1,
+          },
+          lineItems,
+          shippingAddress: n.shippingAddress
+            ? {
+                city: n.shippingAddress.city || '',
+                province: n.shippingAddress.province || '',
+                country: n.shippingAddress.country || 'India',
+                zip: '',
+              }
+            : undefined,
+          note: n.note || undefined,
+          tags: n.tags || [],
+          refunds,
+          shopifyAdminUrl: storeHandle ? `https://admin.shopify.com/store/${storeHandle}/orders/${numericId}` : undefined,
         };
       });
-
-      const refunds = (n.refunds || []).map((r) => ({
-        id: r.id,
-        createdAt: r.createdAt,
-        amount: toNumber(r.totalRefundedSet?.shopMoney?.amount),
-        reason: r.note || undefined,
-      }));
-
-      return {
-        id: n.id,
-        orderNumber: n.name,
-        createdAt: n.createdAt,
-        updatedAt: n.updatedAt,
-        totalPrice: toNumber(n.totalPriceSet?.shopMoney?.amount),
-        subtotalPrice: toNumber(n.subtotalPriceSet?.shopMoney?.amount),
-        totalDiscounts: toNumber(n.totalDiscountsSet?.shopMoney?.amount),
-        totalTax: toNumber(n.totalTaxSet?.shopMoney?.amount),
-        currency: n.totalPriceSet?.shopMoney?.currencyCode || 'INR',
-        financialStatus: mapFinancialStatus(n.displayFinancialStatus),
-        fulfillmentStatus: mapFulfillmentStatus(n.displayFulfillmentStatus),
-        cancelledAt: n.cancelledAt || undefined,
-        cancelReason: n.cancelReason || undefined,
-        customer: {
-          id: n.customer?.id || `guest_${numericId}`,
-          firstName: nameParts[0] || 'Guest',
-          lastName: nameParts[1] || '',
-          ordersCount: toNumber(n.customer?.numberOfOrders) || 1,
-        },
-        lineItems,
-        shippingAddress: n.shippingAddress
-          ? {
-              city: n.shippingAddress.city || '',
-              province: n.shippingAddress.province || '',
-              country: n.shippingAddress.country || 'India',
-              zip: '',
-            }
-          : undefined,
-        note: n.note || undefined,
-        tags: n.tags || [],
-        refunds,
-        shopifyAdminUrl: storeHandle ? `https://admin.shopify.com/store/${storeHandle}/orders/${numericId}` : undefined,
-      };
+    })().finally(() => {
+      this.pendingOrders.delete(cachePrefix);
     });
+
+    this.pendingOrders.set(cachePrefix, promise);
+    return promise;
   }
 
   private async fetchCustomers(): Promise<CustomerSummary[]> {
-    const client = this.getClient();
-    const rawNodes = await client.paginateGraphql<RawCustomerNode>(
-      CUSTOMERS_QUERY,
-      (data) => {
-        const conn = data.customers as { nodes: RawCustomerNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-        return conn;
-      },
-      15,
-      undefined,
-      { cacheKeyPrefix: 'shopify:customers', pageSize: 100 }
-    );
+    if (this.pendingCustomers) {
+      return this.pendingCustomers;
+    }
 
-    return rawNodes.map((c) => {
-      const { initials, displayLabel } = anonymizeName(c.firstName, c.lastName);
-      return {
-        id: c.id,
-        initials,
-        displayLabel,
-        ordersCount: toNumber(c.numberOfOrders),
-        totalSpent: toNumber(c.amountSpent?.amount),
-        lastOrderAt: c.updatedAt || c.createdAt,
-        city: c.defaultAddress?.city || undefined,
-        province: c.defaultAddress?.province || undefined,
-      };
+    const promise = (async () => {
+      const client = this.getClient();
+      const rawNodes = await client.paginateGraphql<RawCustomerNode>(
+        CUSTOMERS_QUERY,
+        (data) => {
+          const conn = data.customers as { nodes: RawCustomerNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+          return conn;
+        },
+        15,
+        undefined,
+        { cacheKeyPrefix: 'shopify:customers', pageSize: 100 }
+      );
+
+      return rawNodes.map((c) => {
+        const { initials, displayLabel } = anonymizeName(c.firstName, c.lastName);
+        return {
+          id: c.id,
+          initials,
+          displayLabel,
+          ordersCount: toNumber(c.numberOfOrders),
+          totalSpent: toNumber(c.amountSpent?.amount),
+          lastOrderAt: c.updatedAt || c.createdAt,
+          city: c.defaultAddress?.city || undefined,
+          province: c.defaultAddress?.province || undefined,
+        };
+      });
+    })().finally(() => {
+      this.pendingCustomers = null;
     });
+
+    this.pendingCustomers = promise;
+    return promise;
   }
 
   async getDashboardOverview(from: Date, to: Date, threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<DashboardOverview> {
@@ -905,22 +944,28 @@ export class ShopifyDataProvider implements DataProvider {
   }
 
   private async buildInventoryItems(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryItem[]> {
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const now = new Date();
-    const client = this.getClient();
-    const [rawNodes, recentOrders] = await Promise.all([
-      client.paginateGraphql<RawProductNode>(
-        INVENTORY_QUERY,
-        (data) => {
-          const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-          return conn;
-        },
-        60,
-        undefined,
-        { cacheKeyPrefix: 'shopify:inventory', pageSize: 25 }
-      ),
-      this.fetchOrdersInWindow(thirtyDaysAgo, now),
-    ]);
+    const existing = this.pendingInventory.get(threshold);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async () => {
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const now = new Date();
+      const client = this.getClient();
+      const [rawNodes, recentOrders] = await Promise.all([
+        client.paginateGraphql<RawProductNode>(
+          INVENTORY_QUERY,
+          (data) => {
+            const conn = data.products as { nodes: RawProductNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+            return conn;
+          },
+          60,
+          undefined,
+          { cacheKeyPrefix: 'shopify:inventory', pageSize: 30 }
+        ),
+        this.fetchOrdersInWindow(thirtyDaysAgo, now),
+      ]);
 
     const skuSales30d = new Map<string, number>();
     for (const o of recentOrders) {
@@ -1043,7 +1088,13 @@ export class ShopifyDataProvider implements DataProvider {
       }
     }
 
-    return items;
+      return items;
+    })().finally(() => {
+      this.pendingInventory.delete(threshold);
+    });
+
+    this.pendingInventory.set(threshold, promise);
+    return promise;
   }
 
   async getInventoryOverview(threshold = DEFAULT_LOW_STOCK_THRESHOLD): Promise<InventoryOverview> {
