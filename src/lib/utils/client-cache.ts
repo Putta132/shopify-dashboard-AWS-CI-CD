@@ -36,3 +36,18 @@ export function setClientCache<T>(key: string, value: T, ttlMs = 2 * 60 * 1000):
     // Ignore storage quota errors
   }
 }
+
+export function clearClientCache(): void {
+  MEMORY_CACHE.clear();
+  if (typeof window === 'undefined') return;
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith('ra_cache:')) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}

@@ -2,10 +2,11 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { Menu, Bell, ExternalLink, Store, AlertTriangle, PackageX, Check } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Menu, Bell, ExternalLink, Store, AlertTriangle, PackageX, Check, LogOut } from 'lucide-react';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { clearClientCache } from '@/lib/utils/client-cache';
 import { NAV_ITEMS } from './Sidebar';
 import { STORE_LOCATION, STORE_URL } from '@/lib/utils/constants';
 
@@ -15,11 +16,26 @@ interface HeaderProps {
 
 export function Header({ onOpenMobileMenu }: HeaderProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const { lowStockThreshold, isMockData, stockAlerts, setStockAlerts } = useDashboardContext();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStoreMenu, setShowStoreMenu] = useState(false);
   const [alertsDismissed, setAlertsDismissed] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Proceed to login even if request fails
+    } finally {
+      clearClientCache();
+      router.replace('/login');
+    }
+  };
 
   const activeNav = NAV_ITEMS.find((item) =>
     item.href === '/dashboard' ? pathname === '/dashboard' : pathname.startsWith(item.href)
@@ -200,6 +216,19 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
             </div>
           )}
         </div>
+
+        {/* Logout */}
+        <button
+          type="button"
+          onClick={handleLogout}
+          disabled={loggingOut}
+          aria-label="Log out"
+          title="Log out"
+          className="flex items-center gap-1.5 rounded-lg border border-[#2a2a2a] bg-[#161616] px-2.5 py-1.5 text-xs font-medium text-gray-300 hover:border-red-500/40 hover:text-red-300 hover:bg-red-500/10 disabled:opacity-50 transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{loggingOut ? 'Logging out...' : 'Log out'}</span>
+        </button>
       </div>
     </header>
   );
