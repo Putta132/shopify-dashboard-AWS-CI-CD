@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Package, TrendingUp, IndianRupee, AlertCircle, ArrowUpDown } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { FilterDropdown } from '@/components/ui/FilterDropdown';
@@ -87,12 +88,24 @@ export default function ProductAnalyticsPage() {
     if (bikeModel !== 'all') qs.set('bikeModel', bikeModel);
     if (stockStatus !== 'all') qs.set('stockStatus', stockStatus);
 
-    fetch(`/api/products?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load product analytics');
-        return res.json();
-      })
+    const cacheKey = `products:${qs.toString()}`;
+    const cached = getClientCache<{ performance: ProductPerformance; items: ProductAnalytics[]; pagination: PaginationParams }>(cacheKey);
+
+    const loader = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/products?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load product analytics');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) setClientCache(cacheKey, json, 3 * 60 * 1000);
         if (active) {
           setPerformance(json.performance);
           setItems(json.items);

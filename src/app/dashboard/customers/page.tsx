@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Users, UserPlus, UserCheck, Repeat, CreditCard, Shield } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { FilterDropdown } from '@/components/ui/FilterDropdown';
@@ -71,12 +72,24 @@ export default function CustomersPage() {
     }
     if (search) qs.set('search', search);
 
-    fetch(`/api/customers?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load customer analytics');
-        return res.json();
-      })
+    const cacheKey = `customers:${qs.toString()}`;
+    const cached = getClientCache<{ analytics: CustomerAnalytics; items: CustomerSummary[]; pagination: PaginationParams }>(cacheKey);
+
+    const loader = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/customers?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load customer analytics');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) setClientCache(cacheKey, json, 3 * 60 * 1000);
         if (active) {
           setAnalytics(json.analytics);
           setItems(json.items);

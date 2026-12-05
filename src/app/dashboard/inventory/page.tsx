@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Warehouse, AlertTriangle, PackageX, IndianRupee, Info } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { FilterDropdown } from '@/components/ui/FilterDropdown';
@@ -78,12 +79,24 @@ export default function InventoryPage() {
     if (category !== 'all') qs.set('category', category);
     if (stockStatus !== 'all') qs.set('stockStatus', stockStatus);
 
-    fetch(`/api/inventory?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load inventory data');
-        return res.json();
-      })
+    const cacheKey = `inventory:${qs.toString()}`;
+    const cached = getClientCache<{ overview: InventoryOverview; items: InventoryItem[]; pagination: PaginationParams }>(cacheKey);
+
+    const loader = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/inventory?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load inventory data');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) setClientCache(cacheKey, json, 3 * 60 * 1000);
         if (active) {
           setOverview(json.overview);
           setItems(json.items);

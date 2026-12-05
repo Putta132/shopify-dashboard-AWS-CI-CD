@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { IndianRupee, TrendingUp, Percent, RotateCcw, ShoppingCart, CreditCard } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { DemoBanner } from '@/components/ui/DemoBanner';
 import { KPISkeletonGrid, ChartSkeleton } from '@/components/ui/LoadingSkeleton';
@@ -63,12 +64,24 @@ export default function SalesAnalyticsPage() {
       qs.set('from', customFrom);
       qs.set('to', customTo);
     }
-    fetch(`/api/sales?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load sales analytics');
-        return res.json();
-      })
+    const cacheKey = `sales:${qs.toString()}`;
+    const cached = getClientCache<SalesResponse>(cacheKey);
+
+    const loader: Promise<SalesResponse> = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/sales?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load sales analytics');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) setClientCache(cacheKey, json, 3 * 60 * 1000);
         if (active) {
           setData(json);
           setError(null);

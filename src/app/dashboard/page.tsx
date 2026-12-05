@@ -113,6 +113,33 @@ export default function OverviewPage() {
       .then((json) => {
         if (!cached) {
           setClientCache(cacheKey, json, 2 * 60 * 1000);
+          // Quietly warm Sales and Orders caches in the background for instant tab switching
+          const salesQs = new URLSearchParams({ range: dateRange, granularity: 'daily' });
+          const ordersQs = new URLSearchParams({ range: dateRange, page: '1', pageSize: '15' });
+          if (dateRange === 'custom' && customFrom && customTo) {
+            salesQs.set('from', customFrom);
+            salesQs.set('to', customTo);
+            ordersQs.set('from', customFrom);
+            ordersQs.set('to', customTo);
+          }
+          const salesKey = `sales:${salesQs.toString()}`;
+          const ordersKey = `orders:${ordersQs.toString()}`;
+          if (!getClientCache(salesKey)) {
+            fetch(`/api/sales?${salesQs.toString()}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d) setClientCache(salesKey, d, 3 * 60 * 1000);
+              })
+              .catch(() => null);
+          }
+          if (!getClientCache(ordersKey)) {
+            fetch(`/api/orders?${ordersQs.toString()}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d) setClientCache(ordersKey, d, 3 * 60 * 1000);
+              })
+              .catch(() => null);
+          }
         }
         if (active) {
           setData(json);

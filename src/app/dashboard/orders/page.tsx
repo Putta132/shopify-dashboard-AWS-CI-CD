@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { ShoppingCart, Clock, CheckCircle2, XCircle, RotateCcw, ExternalLink, X, ShieldCheck } from 'lucide-react';
 import { useDashboardContext } from '@/components/providers/DashboardContext';
+import { getClientCache, setClientCache } from '@/lib/utils/client-cache';
 import { KPICard } from '@/components/ui/KPICard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { FilterDropdown } from '@/components/ui/FilterDropdown';
@@ -75,12 +76,24 @@ export default function OrdersPage() {
     if (paymentStatus !== 'all') qs.set('paymentStatus', paymentStatus);
     if (fulfillmentStatus !== 'all') qs.set('fulfillmentStatus', fulfillmentStatus);
 
-    fetch(`/api/orders?${qs.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load orders');
-        return res.json();
-      })
+    const cacheKey = `orders:${qs.toString()}`;
+    const cached = getClientCache<{ overview: OrdersOverview; items: Order[]; pagination: PaginationParams }>(cacheKey);
+
+    const loader = cached
+      ? Promise.resolve(cached)
+      : Promise.resolve()
+          .then(() => {
+            if (active) setLoading(true);
+            return fetch(`/api/orders?${qs.toString()}`);
+          })
+          .then((res) => {
+            if (!res.ok) throw new Error('Failed to load orders');
+            return res.json();
+          });
+
+    loader
       .then((json) => {
+        if (!cached) setClientCache(cacheKey, json, 3 * 60 * 1000);
         if (active) {
           setOverview(json.overview);
           setItems(json.items);
