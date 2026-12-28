@@ -48,8 +48,8 @@ In GitHub Repo -> **Settings -> Secrets and variables -> Actions**:
 
 ---
 
-## Step 5: Environment Decommissioning & Resource Cleanup
-To cleanly decommission temporary staging/demo infrastructure:
+## Step 5: Infrastructure Lifecycle Management
+To decommission an environment when retiring or migrating a deployment target:
 1. Set GitHub Variable `AWS_DEPLOY_ENABLED` = `false` (keeps CI Green without deploying).
 2. Terminate the **EC2 Instance** in AWS Console (or `aws ec2 terminate-instances --instance-ids <ID>`).
 3. Delete the **ECR Repository**:
