@@ -54,3 +54,10 @@ deno.lock
 
 # Local Netlify folder
 .netlify
+
+# Terraform state & generated SSH keys
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/*.pem
+infra/*.tfvars

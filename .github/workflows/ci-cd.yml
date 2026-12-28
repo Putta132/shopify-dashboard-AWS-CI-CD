@@ -168,6 +168,7 @@ jobs:
       - name: Post-deploy health smoke test
         run: |
           echo "Verifying live container health endpoint..."
-          RESPONSE=$(curl -fsS --retry 8 --retry-delay 5 "http://${{ secrets.EC2_HOST }}:3000/api/health")
+          sleep 3
+          RESPONSE=$(curl -fsS --retry 10 --retry-delay 3 --retry-connrefused "http://${{ secrets.EC2_HOST }}:3000/api/health")
           echo "$RESPONSE"
           echo "$RESPONSE" | grep -q '"status":"ok"'
