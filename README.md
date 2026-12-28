@@ -13,28 +13,22 @@ A production-grade **Business Intelligence & Shopify Analytics Dashboard** for *
 ## Architecture Diagram
 
 ```mermaid
-flowchart LR
-    DEV["Developer Push / PR\n(main branch)"] --> GHA["GitHub Actions Runner"]
-
-    subgraph CI["CI Gate (Automated Quality & Security)"]
-        SEC["1. Secret & Vuln Scan\nGitleaks + npm audit"]
-        QUAL["2. Lint, Typecheck & Tests\nESLint + tsc + Vitest"]
-        BUILD["3. Production Build\nnext build (standalone)"]
-        SEC --> QUAL --> BUILD
-    end
+flowchart TD
+    DEV["Developer Push / PR (main)"] --> GHA["GitHub Actions Runner"]
 
     GHA --> CI
 
-    subgraph CD["CD Pipeline (main branch only)"]
-        OIDC["4. Passwordless Auth\nAWS IAM OIDC Federation"]
-        DOCKER["5. Multi-Stage Docker\nnode:22-alpine (non-root)"]
-        ECR["6. Push Immutable Tag\nAmazon ECR (git-sha & latest)"]
-        EC2["7. Deploy to AWS EC2\nZero-downtime container swap"]
-        SMOKE["8. Live Smoke Test\ncurl /api/health == ok"]
-        OIDC --> DOCKER --> ECR --> EC2 --> SMOKE
+    subgraph CI["CI Gate — Automated Security & Quality"]
+        direction LR
+        SEC["1. Security Scan\nGitleaks + npm audit"] --> QUAL["2. Lint, Typecheck & Test\nESLint + tsc + Vitest"] --> BUILD["3. Production Build\nnext build (standalone)"]
     end
 
-    CI -->|"All Checks Green"| CD
+    CI -->|"All Checks Pass"| CD
+
+    subgraph CD["CD Pipeline — Passwordless AWS Deployment (main)"]
+        direction LR
+        OIDC["4. AWS IAM OIDC\nShort-Lived Token"] --> DOCKER["5. Multi-Stage Docker\nnode:22-alpine"] --> ECR["6. Amazon ECR\nPush :git-sha & :latest"] --> EC2["7. AWS EC2 Deploy\nContainer Swap"] --> SMOKE["8. Live Smoke Test\ncurl /api/health"]
+    end
 ```
 
 ---
@@ -92,5 +86,5 @@ curl http://localhost:3000/api/health
 
 ---
 
-## AWS CI/CD Setup & Zero-Cost Teardown
-Complete step-by-step instructions for **Amazon ECR + EC2 Free Tier + IAM OIDC** and **one-command resource cleanup** are documented in [docs/AWS_CICD_SETUP.md](docs/AWS_CICD_SETUP.md).
+## AWS Infrastructure & Deployment Guide
+Step-by-step instructions for provisioning **Amazon ECR, AWS EC2, and IAM OIDC** along with environment configuration and resource cleanup are documented in [docs/AWS_CICD_SETUP.md](docs/AWS_CICD_SETUP.md).

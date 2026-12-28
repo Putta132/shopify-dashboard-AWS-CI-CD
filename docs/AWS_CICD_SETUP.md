@@ -1,4 +1,4 @@
-# AWS + GitHub Actions CI/CD Setup & Zero-Cost Teardown Guide
+# AWS Infrastructure & CI/CD Deployment Guide
 
 ## Architecture
 1. **CI (Every Push & PR):** Gitleaks Secret Scan + `npm audit` + ESLint + TypeScript (`tsc --noEmit`) + Vitest + `next build` + PR Docker build check.
@@ -11,7 +11,7 @@
 aws ecr create-repository --repository-name ryders-arena-dashboard --region ap-south-1
 ```
 
-## Step 2: Launch EC2 Free Tier Instance (`t2.micro` / `t3.micro`, Ubuntu 24.04)
+## Step 2: Provision EC2 Compute Instance (`t2.micro` / `t3.micro`, Ubuntu 24.04)
 - **Security Group Inbound Rules:**
   - `SSH (22)` from your IP / GitHub runner
   - `Custom TCP (3000)` from `0.0.0.0/0` (for dashboard + `/api/health` smoke check)
@@ -48,8 +48,8 @@ In GitHub Repo -> **Settings -> Secrets and variables -> Actions**:
 
 ---
 
-## Step 5: Teardown All AWS Resources (₹0 Ongoing Bill)
-After recording your portfolio demo video & screenshots:
+## Step 5: Environment Decommissioning & Resource Cleanup
+To cleanly decommission temporary staging/demo infrastructure:
 1. Set GitHub Variable `AWS_DEPLOY_ENABLED` = `false` (keeps CI Green without deploying).
 2. Terminate the **EC2 Instance** in AWS Console (or `aws ec2 terminate-instances --instance-ids <ID>`).
 3. Delete the **ECR Repository**:
