@@ -2,7 +2,7 @@
 
 ## Architecture
 1. **CI (Every Push & PR):** Gitleaks Secret Scan + `npm audit` + ESLint + TypeScript (`tsc --noEmit`) + Vitest + `next build` + PR Docker build check.
-2. **CD (`main` branch when `AWS_DEPLOY_ENABLED == 'true'`):** Passwordless AWS IAM OIDC -> Build & Push Docker image to **Amazon ECR** -> Deploy container to **AWS EC2 (Free Tier)** -> Live `/api/health` smoke test.
+2. **CD (`main` branch when `AWS_DEPLOY_ENABLED == 'true'`):** Passwordless AWS IAM OIDC -> Build & Push Docker image to **Amazon ECR** -> Deploy container to **AWS EC2** -> Live `/api/health` smoke test.
 
 ---
 
